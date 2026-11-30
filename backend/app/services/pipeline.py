@@ -16,6 +16,7 @@ from app.models import FetchRun, NewsItem, Planet
 from app.services.ai_processor import curate_planet_news
 from app.services.fetcher import RawNewsCandidate, create_http_client, fetch_source
 from app.services.source_loader import sync_sources_from_yaml
+from app.services.subscription_fetcher import is_within_recent_two_days
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,10 @@ async def run_daily_fetch(
                     for batch in source_results:
                         total_raw += len(batch)
                         for cand in batch:
+                            if planet.slug == "subscriptions" and not is_within_recent_two_days(
+                                cand.published_at, settings.scheduler_timezone, digest_date
+                            ):
+                                continue
                             if cand.url_hash in existing_hashes or cand.url_hash in batch_seen:
                                 continue
                             batch_seen.add(cand.url_hash)
@@ -137,6 +142,7 @@ async def run_daily_fetch(
                                 title_zh=curated.title_zh,
                                 summary_zh=curated.summary_zh,
                                 raw_excerpt=c.excerpt,
+                                content_type=c.content_type,
                                 hot_score=curated.hot_score,
                                 tags_json=json.dumps(curated.tags, ensure_ascii=False),
                                 ai_processed=curated.ai_processed,
@@ -176,6 +182,7 @@ async def run_daily_fetch(
                                     excerpt=row.raw_excerpt or row.summary_zh,
                                     published_at=row.published_at,
                                     base_score=row.hot_score,
+                                    content_type=row.content_type,
                                 )
                                 for row in untranslated
                             ]

@@ -1,0 +1,8 @@
+# 个人订阅账号配置（对应“我的订阅”星球，仅抓取当日与前一日更新）
+# 每条订阅支持字段：
+#   - name: 展示名称（必填）
+#   - url: 账号主页 / 频道链接 / RSS 地址（必填）
+#   - type: subscription_auto（默认，自动识别视频或图文）| subscription_video | subscription_feed
+#   - max_items: 每次最多拉取条数（可选，默认 10）
+#   - enabled: 是否启用（可选，默认 true）
+subscriptions: []

@@ -8,10 +8,19 @@ function isSafeHref(href: string): boolean {
   return href.startsWith("https://") || href.startsWith("http://");
 }
 
+function isSafeMediaSrc(src: string): boolean {
+  return (
+    src.startsWith("https://") ||
+    src.startsWith("http://") ||
+    src.startsWith("/api/media/")
+  );
+}
+
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches [label](url), **bold**, `code`, *italic*
-  const pattern = /(\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*)/g;
+  // Matches ![alt](src), [label](url), **bold**, `code`, *italic*
+  const pattern =
+    /(!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -20,37 +29,47 @@ function renderInline(text: string): React.ReactNode[] {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index));
     }
-    if (match[2] && match[3] && isSafeHref(match[3])) {
+    if (match[3] !== undefined && isSafeMediaSrc(match[3])) {
+      nodes.push(
+        <img
+          key={key++}
+          src={match[3]}
+          alt={match[2] || "图片"}
+          loading="lazy"
+          className="my-2 max-h-[480px] rounded-xl border border-white/12 object-contain"
+        />
+      );
+    } else if (match[4] && match[5] && isSafeHref(match[5])) {
       nodes.push(
         <a
           key={key++}
-          href={match[3]}
+          href={match[5]}
           target="_blank"
           rel="noopener noreferrer"
           className="text-[#79dce8] underline decoration-[#79dce8]/40 underline-offset-4 hover:text-white hover:decoration-white transition"
         >
-          {match[2]}
+          {match[4]}
         </a>
       );
-    } else if (match[4]) {
+    } else if (match[6]) {
       nodes.push(
         <strong key={key++} className="font-semibold text-white">
-          {match[4]}
+          {match[6]}
         </strong>
       );
-    } else if (match[5]) {
+    } else if (match[7]) {
       nodes.push(
         <code
           key={key++}
           className="rounded bg-white/10 px-1.5 py-0.5 text-[12px] font-mono text-[#a6eef7]"
         >
-          {match[5]}
+          {match[7]}
         </code>
       );
-    } else if (match[6]) {
+    } else if (match[8]) {
       nodes.push(
         <em key={key++} className="italic text-slate-200">
-          {match[6]}
+          {match[8]}
         </em>
       );
     }
@@ -101,6 +120,26 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       elements.push(<hr key={key++} className="my-4 border-white/12" />);
+      i++;
+      continue;
+    }
+
+    // Standalone image block
+    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (imgMatch && isSafeMediaSrc(imgMatch[2])) {
+      elements.push(
+        <figure
+          key={key++}
+          className="my-3.5 overflow-hidden rounded-2xl border border-white/12 bg-black/25 p-1.5"
+        >
+          <img
+            src={imgMatch[2]}
+            alt={imgMatch[1] || "图片"}
+            loading="lazy"
+            className="mx-auto max-h-[480px] w-auto rounded-xl object-contain"
+          />
+        </figure>
+      );
       i++;
       continue;
     }
@@ -207,6 +246,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
       !lines[i].trim().startsWith("```") &&
       !/^[-*+]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
+      !/^!\[[^\]]*\]\([^)\s]+\)$/.test(lines[i].trim()) &&
       !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
     ) {
       paraLines.push(lines[i].trim());

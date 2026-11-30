@@ -91,6 +91,8 @@ class NewsItem(Base):
     raw_excerpt: Mapped[str] = mapped_column(Text, default="", nullable=False)
     detail_md: Mapped[str] = mapped_column(Text, default="", nullable=False)
     md_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    content_type: Mapped[str] = mapped_column(String(24), default="article", nullable=False)
+    video_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     hot_score: Mapped[int] = mapped_column(Integer, default=50, nullable=False, index=True)
     tags_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     ai_processed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

@@ -36,6 +36,10 @@ const PLANET_SKINS_BY_SLUG: Record<string, PlanetVisualSkin> = {
     videoKey: "mars",
     filter: "hue-rotate(178deg) saturate(1.35) brightness(1.06) contrast(1.04)",
   },
+  subscriptions: {
+    videoKey: "earth",
+    filter: "hue-rotate(105deg) saturate(1.35) brightness(1.02) contrast(1.04)",
+  },
 };
 
 const FALLBACK_SKINS: PlanetVisualSkin[] = [
@@ -44,6 +48,7 @@ const FALLBACK_SKINS: PlanetVisualSkin[] = [
   PLANET_SKINS_BY_SLUG["product-design"],
   PLANET_SKINS_BY_SLUG.sports,
   PLANET_SKINS_BY_SLUG["science-space"],
+  PLANET_SKINS_BY_SLUG.subscriptions,
 ];
 
 function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {

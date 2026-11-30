@@ -39,6 +39,8 @@ class NewsItemOut(BaseModel):
     tags: list[str] = Field(default_factory=list)
     ai_processed: bool
     has_detail_md: bool = False
+    content_type: str = "article"
+    has_video: bool = False
     published_at: datetime | None = None
 
 
@@ -56,6 +58,9 @@ class NewsDetailOut(BaseModel):
     tags: list[str] = Field(default_factory=list)
     detail_md: str
     md_path: str | None = None
+    content_type: str = "article"
+    video_path: str | None = None
+    video_url: str | None = None
     ai_generated: bool = False
     cached: bool = False
 

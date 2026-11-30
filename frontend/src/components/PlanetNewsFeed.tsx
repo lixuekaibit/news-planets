@@ -5,6 +5,7 @@ import {
   FileText,
   Flame,
   FolderArchive,
+  PlayCircle,
   RefreshCw,
   Sparkles,
   X,
@@ -156,7 +157,9 @@ export function PlanetNewsFeed({
               <div className="py-14 flex flex-col items-center justify-center text-center">
                 <div className="h-9 w-9 rounded-full border-2 border-[#79dce8]/30 border-t-[#79dce8] animate-spin" />
                 <p className="mt-4 text-sm font-medium text-white">
-                  正在抓取原文并生成详细中文 Markdown 总结…
+                  {selectedItem.content_type === "video"
+                    ? "正在按需下载视频并生成中文总结…"
+                    : "正在抓取原文与图片并生成 Markdown…"}
                 </p>
                 <p className="mt-1.5 text-xs text-slate-400">
                   生成后将自动按 xDownloder 规则归档到本地目录，下次点击秒开
@@ -186,6 +189,18 @@ export function PlanetNewsFeed({
               </div>
             ) : detail ? (
               <div>
+                {detail.content_type === "video" && detail.video_url && (
+                  <div className="mb-5 overflow-hidden rounded-2xl border border-white/15 bg-black/50 shadow-lg">
+                    <video
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={detail.video_url}
+                      className="w-full max-h-[420px] bg-black"
+                    />
+                  </div>
+                )}
+
                 <MarkdownView content={detail.detail_md} />
 
                 {/* Bottom archive path & external original link bar */}
@@ -259,6 +274,12 @@ export function PlanetNewsFeed({
                         {String(idx + 1).padStart(2, "0")}
                       </span>
                       <span className="font-medium text-slate-200">{item.source_name}</span>
+                      {item.content_type === "video" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/20 border border-emerald-300/30 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                          <PlayCircle className="h-2.5 w-2.5" />
+                          视频
+                        </span>
+                      )}
                       {item.ai_processed && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#79dce8]/15 px-2 py-0.5 text-[10px] text-[#a6eef7]">
                           <Sparkles className="h-2.5 w-2.5" />

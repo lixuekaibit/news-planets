@@ -34,6 +34,7 @@ class RawNewsCandidate:
     excerpt: str
     published_at: datetime | None
     base_score: int = 50
+    content_type: str = "article"
 
 
 def normalize_url(url: str) -> str:
@@ -324,6 +325,18 @@ async def fetch_source(
             return await fetch_github_trending(client, source, planet_slug, planet_name)
         if stype == "v2ex_hot":
             return await fetch_v2ex_hot(client, source, planet_slug, planet_name)
+        if stype == "subscription_video":
+            from app.services.subscription_fetcher import fetch_subscription_video
+
+            return await fetch_subscription_video(client, source, planet_slug, planet_name)
+        if stype == "subscription_feed":
+            from app.services.subscription_fetcher import fetch_subscription_feed
+
+            return await fetch_subscription_feed(client, source, planet_slug, planet_name)
+        if stype == "subscription_auto":
+            from app.services.subscription_fetcher import fetch_subscription_auto
+
+            return await fetch_subscription_auto(client, source, planet_slug, planet_name)
         return await fetch_html_links(client, source, planet_slug, planet_name)
     except Exception as exc:
         logger.warning("Failed fetching source %s (%s): %s", source.name, source.url, exc)

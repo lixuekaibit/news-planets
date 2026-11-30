@@ -20,8 +20,15 @@ from app.services.subscription_fetcher import is_within_recent_two_days
 
 logger = logging.getLogger(__name__)
 
+_ALL_SCOPE = "__all__"
+
 _pipeline_lock = asyncio.Lock()
-_last_run_monotonic: float = 0.0
+_last_run_monotonic_by_scope: dict[str, float] = {}
+
+
+def _cooldown_scope(planet_slug: str | None = None) -> str:
+    slug = (planet_slug or "").strip()
+    return slug or _ALL_SCOPE
 
 
 def current_digest_date() -> str:
@@ -32,10 +39,12 @@ def current_digest_date() -> str:
     return datetime.now(tz).strftime("%Y-%m-%d")
 
 
-def cooldown_remaining_seconds() -> int:
-    if _last_run_monotonic <= 0:
+def cooldown_remaining_seconds(planet_slug: str | None = None) -> int:
+    scope = _cooldown_scope(planet_slug)
+    last_run = _last_run_monotonic_by_scope.get(scope, 0.0)
+    if last_run <= 0:
         return 0
-    elapsed = time.monotonic() - _last_run_monotonic
+    elapsed = time.monotonic() - last_run
     remaining = settings.refresh_cooldown_seconds - elapsed
     return max(0, int(remaining))
 
@@ -48,23 +57,26 @@ async def run_daily_fetch(
     trigger_type: str = "manual",
     use_ai: bool = True,
     force: bool = False,
+    planet_slug: str | None = None,
 ) -> tuple[str, str, FetchRun | None]:
-    global _last_run_monotonic
+    target_slug = (planet_slug or "").strip() or None
 
     if _pipeline_lock.locked():
         return "busy", "抓取任务正在进行中，请稍候。", None
 
     if not force and trigger_type == "manual":
-        rem = cooldown_remaining_seconds()
+        rem = cooldown_remaining_seconds(target_slug)
         if rem > 0:
             return "cooldown", f"刷新冷却中，请在 {rem} 秒后再试。", None
+
+    run_trigger = f"{trigger_type}:{target_slug}"[:32] if target_slug else trigger_type[:32]
 
     async with _pipeline_lock:
         digest_date = current_digest_date()
         db: Session = SessionLocal()
         run = FetchRun(
             digest_date=digest_date,
-            trigger_type=trigger_type,
+            trigger_type=run_trigger,
             status="running",
             started_at=datetime.now(timezone.utc),
         )
@@ -74,12 +86,11 @@ async def run_daily_fetch(
             db.commit()
             db.refresh(run)
 
+            planet_stmt = select(Planet).options(selectinload(Planet.sources))
+            if target_slug:
+                planet_stmt = planet_stmt.where(Planet.slug == target_slug)
             planets = (
-                db.execute(
-                    select(Planet)
-                    .options(selectinload(Planet.sources))
-                    .order_by(Planet.sort_order.asc())
-                )
+                db.execute(planet_stmt.order_by(Planet.sort_order.asc()))
                 .scalars()
                 .all()
             )
@@ -213,7 +224,7 @@ async def run_daily_fetch(
             run.finished_at = datetime.now(timezone.utc)
             db.commit()
             db.refresh(run)
-            _last_run_monotonic = time.monotonic()
+            _last_run_monotonic_by_scope[_cooldown_scope(target_slug)] = time.monotonic()
 
             msg = f"抓取完成：采集 {total_raw} 条，新增入库 {total_saved} 条。"
             return "ok", msg, run

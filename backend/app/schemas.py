@@ -91,6 +91,7 @@ class LoginRequest(BaseModel):
 class RefreshRequest(BaseModel):
     use_ai: bool = True
     force: bool = False
+    planet_slug: str | None = None
 
 
 class RefreshResponse(BaseModel):

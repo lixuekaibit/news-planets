@@ -316,6 +316,13 @@ export default function App() {
         if (!nextStatus.is_running) {
           setRefreshing(false);
           await loadUniverse();
+          if (activePlanet) {
+            const refreshedNews = await api.getPlanetNews(
+              activePlanet.slug,
+              activeDate || nextStatus.latest_run?.digest_date
+            );
+            setPlanetNews(refreshedNews);
+          }
           if (nextStatus.latest_run?.status === "success") {
             showToast(`星系更新完成：新增 ${nextStatus.latest_run.saved_count} 条热点`);
           }
@@ -325,7 +332,7 @@ export default function App() {
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [status?.is_running, refreshing, loadUniverse, showToast]);
+  }, [status?.is_running, refreshing, activePlanet, activeDate, loadUniverse, showToast]);
 
   const handleDateChange = async (newDate: string) => {
     setActiveDate(newDate);
@@ -338,11 +345,11 @@ export default function App() {
     }
   };
 
-  const handleRefresh = async () => {
+  const handleRefresh = async (planetSlug?: string) => {
     setMenuOpen(false);
     try {
       setRefreshing(true);
-      const res = await api.triggerRefresh(true, false);
+      const res = await api.triggerRefresh(true, false, planetSlug);
       showToast(res.message);
       if (res.status !== "started" && res.status !== "busy") {
         setRefreshing(false);
@@ -499,7 +506,7 @@ export default function App() {
                 type="button"
                 className="enroll"
                 disabled={isBusy}
-                onClick={handleRefresh}
+                onClick={() => handleRefresh()}
               >
                 {isBusy ? "采集中…" : "刷新热点"}
               </button>
@@ -641,7 +648,7 @@ export default function App() {
         loading={loadingNews}
         activeDate={activeDate}
         onClose={() => setFeedOpen(false)}
-        onRefresh={handleRefresh}
+        onRefresh={() => handleRefresh(activePlanet?.slug)}
       />
 
       {/* Swipeable Bottom Total Planet Navigation */}

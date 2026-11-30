@@ -59,9 +59,13 @@ export const api = {
       `/api/news/${id}/detail${regenerate ? "?regenerate=true" : ""}`
     ),
   getStatus: () => request<SystemStatus>("/api/status"),
-  triggerRefresh: (useAi = true, force = false) =>
+  triggerRefresh: (useAi = true, force = false, planetSlug?: string) =>
     request<{ status: string; message: string }>("/api/refresh", {
       method: "POST",
-      body: JSON.stringify({ use_ai: useAi, force }),
+      body: JSON.stringify({
+        use_ai: useAi,
+        force,
+        ...(planetSlug ? { planet_slug: planetSlug } : {}),
+      }),
     }),
 };

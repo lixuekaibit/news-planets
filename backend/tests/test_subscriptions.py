@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.main import app
-from app.models import NewsItem, NewsSource, Planet
+from app.models import FetchRun, NewsItem, NewsSource, Planet
+from app.services import pipeline as pipeline_module
 from app.services.article_summarizer import (
     fetch_subscription_article_markdown,
     rewrite_markdown_media_urls,
@@ -230,3 +231,83 @@ def test_cookie_store_resolution_and_ytdlp_args(tmp_path: Path, monkeypatch):
     ]
     jar = load_httpx_cookies("https://www.youtube.com/watch?v=abc")
     assert jar is not None
+
+
+def test_refresh_unknown_planet_returns_404(monkeypatch):
+    monkeypatch.setattr(settings, "admin_api_key", "test-admin-key")
+    init_db()
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/refresh",
+            json={"planet_slug": "nonexistent-planet"},
+            headers={"X-Admin-Key": "test-admin-key"},
+        )
+        assert res.status_code == 404
+        assert res.json()["detail"] == "Planet not found"
+
+
+def test_run_daily_fetch_single_planet_and_cooldown_isolation(tmp_path: Path, monkeypatch):
+    orig_sub_path = settings.subscriptions_config_path
+    sub_yaml = tmp_path / "subscriptions.yaml"
+    test_url = "https://example.com/test-sub-rss.xml"
+    sub_yaml.write_text(
+        "subscriptions:\n"
+        "  - name: Test Sub Feed\n"
+        f"    url: {test_url}\n"
+        "    type: subscription_feed\n"
+        "    max_items: 5\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(settings, "subscriptions_config_path", str(sub_yaml))
+    monkeypatch.setattr(settings, "refresh_cooldown_seconds", 120)
+    monkeypatch.setattr(pipeline_module, "_last_run_monotonic_by_scope", {})
+
+    called_planets: list[str] = []
+
+    async def fake_fetch_source(client, src, planet_slug, planet_name):
+        called_planets.append(planet_slug)
+        return []
+
+    monkeypatch.setattr(pipeline_module, "fetch_source", fake_fetch_source)
+
+    init_db()
+    run_id: int | None = None
+    try:
+        status_code, _, run = asyncio.run(
+            pipeline_module.run_daily_fetch(
+                planet_slug="subscriptions",
+                use_ai=False,
+                force=True,
+            )
+        )
+        assert status_code == "ok"
+        assert run is not None
+        run_id = run.id
+        assert run.trigger_type == "manual:subscriptions"
+        assert len(called_planets) >= 1
+        assert set(called_planets) == {"subscriptions"}
+
+        assert pipeline_module.cooldown_remaining_seconds("subscriptions") > 0
+        assert pipeline_module.cooldown_remaining_seconds("world-news") == 0
+        assert pipeline_module.cooldown_remaining_seconds() == 0
+
+        cooldown_status, _, _ = asyncio.run(
+            pipeline_module.run_daily_fetch(
+                planet_slug="subscriptions",
+                use_ai=False,
+                force=False,
+            )
+        )
+        assert cooldown_status == "cooldown"
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(NewsSource).filter(NewsSource.url == test_url).delete()
+            if run_id is not None:
+                db.query(FetchRun).filter(FetchRun.id == run_id).delete()
+            db.commit()
+            sync_sources_from_yaml(db, subscriptions_path=orig_sub_path)
+        finally:
+            db.close()

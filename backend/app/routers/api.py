@@ -419,13 +419,28 @@ def get_status(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/refresh", response_model=RefreshResponse, dependencies=[AdminDep])
-async def trigger_refresh(payload: RefreshRequest | None = None) -> RefreshResponse:
+async def trigger_refresh(
+    payload: RefreshRequest | None = None,
+    db: Session = Depends(get_db),
+) -> RefreshResponse:
     req = payload or RefreshRequest()
+    target_slug = (req.planet_slug or "").strip() or None
+    target_planet: Planet | None = None
+    if target_slug:
+        target_planet = db.execute(
+            select(Planet).where(Planet.slug == target_slug)
+        ).scalar_one_or_none()
+        if target_planet is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Planet not found",
+            )
+
     if is_pipeline_running():
         return RefreshResponse(status="busy", message="抓取任务正在后台进行中，请稍候。")
 
     if not req.force:
-        rem = cooldown_remaining_seconds()
+        rem = cooldown_remaining_seconds(target_slug)
         if rem > 0:
             return RefreshResponse(
                 status="cooldown",
@@ -434,9 +449,18 @@ async def trigger_refresh(payload: RefreshRequest | None = None) -> RefreshRespo
 
     # Run asynchronously so Cloudflare's 100s HTTP proxy timeout is never hit
     asyncio.create_task(
-        run_daily_fetch(trigger_type="manual", use_ai=req.use_ai, force=req.force)
+        run_daily_fetch(
+            trigger_type="manual",
+            use_ai=req.use_ai,
+            force=req.force,
+            planet_slug=target_slug,
+        )
     )
+    if target_planet is not None:
+        message = f"已触发「{target_planet.name}」后台采集，完成后将自动更新。"
+    else:
+        message = "已触发后台抓取与 AI 精选，完成后星系将自动更新。"
     return RefreshResponse(
         status="started",
-        message="已触发后台抓取与 AI 精选，完成后星系将自动更新。",
+        message=message,
     )

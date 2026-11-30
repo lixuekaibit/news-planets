@@ -243,14 +243,14 @@ export function PlanetNewsFeed({
                   {activePlanet.name} 在 {activeDate} 暂无热点数据。
                 </p>
                 <p className="mt-1 text-xs text-slate-300/75">
-                  点击下方按钮立即采集今日热点并运行本地 agy AI 精选。
+                  点击下方按钮立即采集当前类目热点并运行本地 agy AI 精选。
                 </p>
                 <button
                   type="button"
                   onClick={onRefresh}
                   className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer"
                 >
-                  立即采集今日热点
+                  立即采集当前类目
                 </button>
               </div>
             ) : (

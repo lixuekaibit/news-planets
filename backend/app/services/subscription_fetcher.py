@@ -26,6 +26,11 @@ from app.services.fetcher import (
     normalize_url,
 )
 from app.services.source_loader import is_safe_http_url
+from app.services.x_fetcher import (
+    extract_x_screen_name,
+    fetch_x_user_timeline,
+    is_x_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +346,27 @@ async def fetch_subscription_auto(
     planet_slug: str,
     planet_name: str,
 ) -> list[RawNewsCandidate]:
+    if is_x_url(source.url):
+        x_items = await fetch_x_user_timeline(source, planet_slug, planet_name)
+        if x_items:
+            return x_items
+
+        bridge_base = settings.x_rss_bridge_base.strip().rstrip("/")
+        screen_name = extract_x_screen_name(source.url)
+        if bridge_base and screen_name:
+            rss_url = f"{bridge_base}/{screen_name}/rss"
+            try:
+                return await fetch_subscription_feed(
+                    client,
+                    source,
+                    planet_slug,
+                    planet_name,
+                    feed_url=rss_url,
+                )
+            except Exception as exc:
+                logger.debug("X RSS bridge fallback failed for %s: %s", rss_url, exc)
+        return []
+
     if detect_content_type(source.url, source.source_type) == "video":
         return await fetch_subscription_video(client, source, planet_slug, planet_name)
 

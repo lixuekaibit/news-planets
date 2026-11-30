@@ -24,6 +24,14 @@ from app.services.cookie_store import (
 )
 from app.services.source_loader import sync_sources_from_yaml
 from app.services.subscription_fetcher import is_within_recent_two_days
+from app.services import x_fetcher
+from app.services.x_fetcher import (
+    _parse_tweet_node,
+    extract_x_screen_name,
+    extract_x_tweet_id,
+    fetch_x_user_timeline,
+    is_x_url,
+)
 
 
 def test_sync_subscriptions_yaml_to_planet(tmp_path: Path):
@@ -311,3 +319,273 @@ def test_run_daily_fetch_single_planet_and_cooldown_isolation(tmp_path: Path, mo
             sync_sources_from_yaml(db, subscriptions_path=orig_sub_path)
         finally:
             db.close()
+
+
+def test_x_url_and_id_extractors():
+    assert is_x_url("https://x.com/elonmusk") is True
+    assert is_x_url("https://twitter.com/OpenAI/status/1234567890") is True
+    assert is_x_url("https://example.com/x.com") is False
+
+    assert extract_x_screen_name("https://x.com/elonmusk") == "elonmusk"
+    assert extract_x_screen_name("https://twitter.com/OpenAI?s=20") == "OpenAI"
+    assert extract_x_screen_name("https://x.com/home") is None
+    assert extract_x_screen_name("https://x.com/explore") is None
+    assert extract_x_screen_name("https://x.com/search?q=ai") is None
+    assert extract_x_screen_name("https://x.com/i/status/12345") is None
+
+    assert extract_x_tweet_id("https://x.com/OpenAI/status/1899123456789012345") == "1899123456789012345"
+    assert extract_x_tweet_id("https://twitter.com/i/status/987654321?s=20") == "987654321"
+    assert extract_x_tweet_id("https://x.com/OpenAI") is None
+
+
+def test_parse_x_tweet_node_variants():
+    # 1. Normal tweet with multiple photos
+    normal_node = {
+        "__typename": "Tweet",
+        "rest_id": "1001",
+        "core": {"user_results": {"result": {"legacy": {"screen_name": "alice"}}}},
+        "legacy": {
+            "created_at": "Mon Nov 30 08:00:00 +0000 2026",
+            "full_text": "First line summary\nSecond line details.",
+            "extended_entities": {
+                "media": [
+                    {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/img1.jpg"},
+                    {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/img2.png"},
+                ]
+            },
+        },
+    }
+    parsed_normal = _parse_tweet_node(normal_node, "fallback")
+    assert parsed_normal is not None
+    assert parsed_normal["id"] == "1001"
+    assert parsed_normal["url"] == "https://x.com/alice/status/1001"
+    assert parsed_normal["title"] == "First line summary"
+    assert parsed_normal["content_type"] == "article"
+    assert parsed_normal["has_video"] is False
+    assert parsed_normal["image_urls"] == [
+        "https://pbs.twimg.com/media/img1.jpg?name=large",
+        "https://pbs.twimg.com/media/img2.png?name=large",
+    ]
+    assert parsed_normal["published_at"] == datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
+
+    # 2. Long-form note_tweet wrapped in TweetWithVisibilityResults + video
+    note_node = {
+        "__typename": "TweetWithVisibilityResults",
+        "tweet": {
+            "rest_id": "1002",
+            "core": {"user_results": {"result": {"legacy": {"screen_name": "bob"}}}},
+            "note_tweet": {
+                "note_tweet_results": {
+                    "result": {
+                        "text": "Full long-form note tweet body that exceeds 280 chars without truncation."
+                    }
+                }
+            },
+            "legacy": {
+                "created_at": "Mon Nov 30 09:30:00 +0000 2026",
+                "full_text": "Truncated legacy text...",
+                "extended_entities": {
+                    "media": [
+                        {"type": "video", "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/v1.jpg"}
+                    ]
+                },
+            },
+        },
+    }
+    parsed_note = _parse_tweet_node(note_node, "fallback")
+    assert parsed_note is not None
+    assert parsed_note["text"].startswith("Full long-form note tweet body")
+    assert parsed_note["content_type"] == "video"
+    assert parsed_note["has_video"] is True
+    assert parsed_note["image_urls"] == []
+
+    # 3. Retweet preserves outer rest_id & created_at, uses original text & media, annotates RT @author
+    rt_node = {
+        "__typename": "Tweet",
+        "rest_id": "1003",
+        "core": {"user_results": {"result": {"legacy": {"screen_name": "retweeter"}}}},
+        "legacy": {
+            "created_at": "Mon Nov 30 10:15:00 +0000 2026",
+            "full_text": "RT @orig: truncated...",
+            "retweeted_status_result": {
+                "result": {
+                    "rest_id": "9999",
+                    "core": {"user_results": {"result": {"legacy": {"screen_name": "orig"}}}},
+                    "note_tweet": {
+                        "note_tweet_results": {"result": {"text": "Original full post from orig."}}
+                    },
+                    "legacy": {
+                        "created_at": "Sun Nov 29 01:00:00 +0000 2026",
+                        "full_text": "Original short text",
+                        "extended_entities": {
+                            "media": [
+                                {"type": "photo", "media_url_https": "https://pbs.twimg.com/media/rt_pic.jpg"}
+                            ]
+                        },
+                    },
+                }
+            },
+        },
+    }
+    parsed_rt = _parse_tweet_node(rt_node, "fallback")
+    assert parsed_rt is not None
+    assert parsed_rt["id"] == "1003"
+    assert parsed_rt["url"] == "https://x.com/retweeter/status/1003"
+    assert parsed_rt["published_at"] == datetime(2026, 11, 30, 10, 15, tzinfo=timezone.utc)
+    assert parsed_rt["text"] == "RT @orig: Original full post from orig."
+    assert parsed_rt["image_urls"] == ["https://pbs.twimg.com/media/rt_pic.jpg?name=large"]
+    assert parsed_rt["content_type"] == "article"
+
+
+def test_fetch_x_user_timeline_filters_recent_two_days_and_types(tmp_path: Path, monkeypatch):
+    cookies_dir = tmp_path / "cookies"
+    cookies_dir.mkdir(parents=True, exist_ok=True)
+    x_cookie = cookies_dir / "x.txt"
+    x_cookie.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".x.com\tTRUE\t/\tTRUE\t2147483647\tauth_token\ttest_auth_token_123\n"
+        ".x.com\tTRUE\t/\tTRUE\t2147483647\tct0\ttest_ct0_456\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "cookies_dir", str(cookies_dir))
+    monkeypatch.setattr(x_fetcher, "_query_id_cache", None)
+    monkeypatch.setattr(x_fetcher, "_query_id_cache_ts", 0.0)
+
+    now_utc = datetime.now(timezone.utc)
+    today_str = now_utc.strftime("%a %b %d %H:%M:%S +0000 %Y")
+    yesterday_str = (now_utc - timedelta(days=1)).strftime("%a %b %d %H:%M:%S +0000 %Y")
+    old_str = (now_utc - timedelta(days=4)).strftime("%a %b %d %H:%M:%S +0000 %Y")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url_str = str(request.url)
+        if url_str == "https://x.com/testuser":
+            return httpx.Response(
+                200,
+                text='<script src="https://abs.twimg.com/responsive-web/client-web/main.abc123.js"></script>',
+                headers={"content-type": "text/html"},
+            )
+        if "main.abc123.js" in url_str:
+            return httpx.Response(
+                200,
+                text='queryId:"QID_USER",operationName:"UserByScreenName" queryId:"QID_TWEETS",operationName:"UserTweets"',
+                headers={"content-type": "application/javascript"},
+            )
+        if "/UserByScreenName" in url_str:
+            assert request.headers.get("x-csrf-token") == "test_ct0_456"
+            return httpx.Response(
+                200,
+                json={"data": {"user": {"result": {"rest_id": "424242"}}}},
+            )
+        if "/UserTweets" in url_str:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "user": {
+                            "result": {
+                                "timeline_v2": {
+                                    "timeline": {
+                                        "instructions": [
+                                            {
+                                                "type": "TimelineAddEntries",
+                                                "entries": [
+                                                    {
+                                                        "entryId": "tweet-201",
+                                                        "content": {
+                                                            "itemContent": {
+                                                                "tweet_results": {
+                                                                    "result": {
+                                                                        "rest_id": "201",
+                                                                        "legacy": {
+                                                                            "created_at": today_str,
+                                                                            "full_text": "Today photo post",
+                                                                            "extended_entities": {
+                                                                                "media": [
+                                                                                    {
+                                                                                        "type": "photo",
+                                                                                        "media_url_https": "https://pbs.twimg.com/media/p1.jpg",
+                                                                                    }
+                                                                                ]
+                                                                            },
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    },
+                                                    {
+                                                        "entryId": "tweet-202",
+                                                        "content": {
+                                                            "itemContent": {
+                                                                "tweet_results": {
+                                                                    "result": {
+                                                                        "rest_id": "202",
+                                                                        "legacy": {
+                                                                            "created_at": yesterday_str,
+                                                                            "full_text": "Yesterday video post",
+                                                                            "extended_entities": {
+                                                                                "media": [
+                                                                                    {
+                                                                                        "type": "video",
+                                                                                        "media_url_https": "https://pbs.twimg.com/media/v1.jpg",
+                                                                                    }
+                                                                                ]
+                                                                            },
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    },
+                                                    {
+                                                        "entryId": "tweet-203",
+                                                        "content": {
+                                                            "itemContent": {
+                                                                "tweet_results": {
+                                                                    "result": {
+                                                                        "rest_id": "203",
+                                                                        "legacy": {
+                                                                            "created_at": old_str,
+                                                                            "full_text": "Old post should be filtered out",
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                    },
+                                                ],
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def mock_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_async_client)
+
+    source = NewsSource(
+        id=1,
+        planet_id=6,
+        name="Test X Account",
+        url="https://x.com/testuser",
+        source_type="subscription_auto",
+        max_items=10,
+        enabled=True,
+    )
+    items = asyncio.run(fetch_x_user_timeline(source, "subscriptions", "我的订阅"))
+    assert len(items) == 2
+    assert items[0].url == "https://x.com/testuser/status/201"
+    assert items[0].content_type == "article"
+    assert items[1].url == "https://x.com/testuser/status/202"
+    assert items[1].content_type == "video"

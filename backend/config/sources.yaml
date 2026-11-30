@@ -161,3 +161,18 @@ planets:
         type: rss
         url: https://feeds.arstechnica.com/arstechnica/science
         max_items: 12
+
+  - slug: subscriptions
+    name: 我的订阅
+    english_name: Subscriptions
+    description: 追踪个人订阅账号当日与前一日更新的视频与图文内容
+    color_primary: "#34d399"
+    color_secondary: "#059669"
+    atmosphere_color: "#6ee7b7"
+    orbit_radius: 27.5
+    planet_radius: 1.1
+    orbit_speed: 0.06
+    has_ring: true
+    texture_style: oceanic
+    sort_order: 6
+    sources: []

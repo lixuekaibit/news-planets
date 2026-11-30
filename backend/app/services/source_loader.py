@@ -22,7 +22,52 @@ def is_safe_http_url(url: str) -> bool:
         return False
 
 
-def sync_sources_from_yaml(db: Session, config_path: str | None = None) -> int:
+def _sync_planet_sources(
+    db: Session,
+    planet: Planet,
+    sources_cfg: list[dict],
+    default_type: str = "rss",
+    default_max_items: int = 12,
+) -> None:
+    existing_by_url = {src.url: src for src in planet.sources}
+    seen_urls: set[str] = set()
+
+    for src_cfg in sources_cfg or []:
+        if not isinstance(src_cfg, dict):
+            continue
+        src_url = str(src_cfg.get("url", "")).strip()
+        if not is_safe_http_url(src_url):
+            logger.warning("Skipping unsafe source URL: %s", src_url)
+            continue
+
+        seen_urls.add(src_url)
+        src = existing_by_url.get(src_url)
+        if src is None:
+            src = NewsSource(
+                planet_id=planet.id,
+                name=str(src_cfg.get("name", src_url)),
+                source_type=str(src_cfg.get("type", default_type)),
+                url=src_url,
+                max_items=int(src_cfg.get("max_items", default_max_items)),
+                enabled=bool(src_cfg.get("enabled", True)),
+            )
+            db.add(src)
+        else:
+            src.name = str(src_cfg.get("name", src.name))
+            src.source_type = str(src_cfg.get("type", src.source_type or default_type))
+            src.max_items = int(src_cfg.get("max_items", src.max_items or default_max_items))
+            src.enabled = bool(src_cfg.get("enabled", True))
+
+    for url, old_src in existing_by_url.items():
+        if url not in seen_urls:
+            old_src.enabled = False
+
+
+def sync_sources_from_yaml(
+    db: Session,
+    config_path: str | None = None,
+    subscriptions_path: str | None = None,
+) -> int:
     path = Path(config_path or settings.sources_config_path)
     if not path.exists():
         logger.warning("Sources config file not found: %s", path)
@@ -60,40 +105,24 @@ def sync_sources_from_yaml(db: Session, config_path: str | None = None) -> int:
         planet.sort_order = int(item.get("sort_order", synced_planets + 1))
 
         db.flush()
-
-        # Sync sources for this planet
-        existing_by_url = {src.url: src for src in planet.sources}
-        seen_urls: set[str] = set()
-
-        for src_cfg in item.get("sources", []):
-            src_url = str(src_cfg.get("url", "")).strip()
-            if not is_safe_http_url(src_url):
-                logger.warning("Skipping unsafe source URL: %s", src_url)
-                continue
-
-            seen_urls.add(src_url)
-            src = existing_by_url.get(src_url)
-            if src is None:
-                src = NewsSource(
-                    planet_id=planet.id,
-                    name=str(src_cfg.get("name", src_url)),
-                    source_type=str(src_cfg.get("type", "rss")),
-                    url=src_url,
-                    max_items=int(src_cfg.get("max_items", 12)),
-                    enabled=bool(src_cfg.get("enabled", True)),
-                )
-                db.add(src)
-            else:
-                src.name = str(src_cfg.get("name", src.name))
-                src.source_type = str(src_cfg.get("type", src.source_type))
-                src.max_items = int(src_cfg.get("max_items", src.max_items))
-                src.enabled = bool(src_cfg.get("enabled", True))
-
-        for url, old_src in existing_by_url.items():
-            if url not in seen_urls:
-                old_src.enabled = False
-
+        _sync_planet_sources(db, planet, item.get("sources", []), default_type="rss", default_max_items=12)
         synced_planets += 1
+
+    # Merge subscriptions.yaml into the "subscriptions" planet if present
+    sub_path = Path(subscriptions_path or settings.subscriptions_config_path)
+    if sub_path.exists():
+        with sub_path.open("r", encoding="utf-8") as f:
+            sub_data = yaml.safe_load(f) or {}
+        subs_cfg = sub_data.get("subscriptions", []) or []
+        sub_planet = db.execute(select(Planet).where(Planet.slug == "subscriptions")).scalar_one_or_none()
+        if sub_planet is not None:
+            _sync_planet_sources(
+                db,
+                sub_planet,
+                subs_cfg,
+                default_type="subscription_auto",
+                default_max_items=10,
+            )
 
     # Remove planets that were deleted from sources.yaml
     if configured_slugs:

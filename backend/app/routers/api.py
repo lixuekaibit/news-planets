@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
+import re
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import desc, distinct, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -19,7 +23,11 @@ from app.schemas import (
     RefreshResponse,
 )
 from app.security import AdminDep, ViewerDep
-from app.services.article_summarizer import generate_detailed_markdown
+from app.services.article_summarizer import (
+    build_media_url,
+    generate_detailed_markdown,
+    rewrite_markdown_media_urls,
+)
 from app.services.pipeline import (
     cooldown_remaining_seconds,
     current_digest_date,
@@ -62,6 +70,8 @@ def _serialize_news_item(item: NewsItem, planet: Planet) -> NewsItemOut:
         tags=[str(t) for t in tags],
         ai_processed=item.ai_processed,
         has_detail_md=bool(item.detail_md),
+        content_type=item.content_type or "article",
+        has_video=bool(item.video_path and Path(item.video_path).is_file()),
         published_at=item.published_at,
     )
 
@@ -222,6 +232,11 @@ async def get_news_detail(
 
     has_cached = bool(item.detail_md and item.md_path and Path(item.md_path).is_file())
     if has_cached and not regenerate:
+        cached_video_url = (
+            build_media_url(item.video_path)
+            if item.video_path and Path(item.video_path).is_file()
+            else None
+        )
         return NewsDetailOut(
             id=item.id,
             planet_slug=planet.slug,
@@ -234,18 +249,27 @@ async def get_news_detail(
             summary_zh=item.summary_zh,
             hot_score=item.hot_score,
             tags=[str(t) for t in tags],
-            detail_md=item.detail_md,
+            detail_md=rewrite_markdown_media_urls(item.detail_md, item.md_path),
             md_path=item.md_path,
+            content_type=item.content_type or "article",
+            video_path=item.video_path,
+            video_url=cached_video_url,
             ai_generated=True,
             cached=True,
         )
 
-    detail_md, md_path, ai_generated = await generate_detailed_markdown(item, planet)
+    detail_md, md_path, ai_generated, video_path = await generate_detailed_markdown(item, planet)
     item.detail_md = detail_md
     item.md_path = md_path
+    item.video_path = video_path
     db.commit()
     db.refresh(item)
 
+    video_url = (
+        build_media_url(video_path)
+        if video_path and Path(video_path).is_file()
+        else None
+    )
     return NewsDetailOut(
         id=item.id,
         planet_slug=planet.slug,
@@ -258,10 +282,107 @@ async def get_news_detail(
         summary_zh=item.summary_zh,
         hot_score=item.hot_score,
         tags=[str(t) for t in tags],
-        detail_md=detail_md,
+        detail_md=rewrite_markdown_media_urls(detail_md, md_path),
         md_path=md_path,
+        content_type=item.content_type or "article",
+        video_path=video_path,
+        video_url=video_url,
         ai_generated=ai_generated,
         cached=False,
+    )
+
+
+ALLOWED_MEDIA_EXTENSIONS = {
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".m4v",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".gif",
+    ".svg",
+}
+
+
+def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 65536):
+    with file_path.open("rb") as f:
+        f.seek(start)
+        remaining = end - start + 1
+        while remaining > 0:
+            chunk = f.read(min(chunk_size, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
+@router.get("/media/file", dependencies=[ViewerDep])
+def get_media_file(
+    request: Request,
+    path: str = Query(..., min_length=1),
+):
+    if "\x00" in path or Path(path).is_absolute():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media path")
+
+    archive_root = Path(settings.md_archive_dir).resolve()
+    target = (archive_root / path).resolve()
+    try:
+        target.relative_to(archive_root)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    if target.suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unsupported media type")
+
+    if not target.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
+
+    media_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+    file_size = target.stat().st_size
+    range_header = request.headers.get("range")
+
+    if range_header:
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if not match or (not match.group(1) and not match.group(2)):
+            return Response(
+                status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+        start_str, end_str = match.group(1), match.group(2)
+        if not start_str:
+            suffix_len = int(end_str)
+            start = max(0, file_size - suffix_len)
+            end = file_size - 1
+        else:
+            start = int(start_str)
+            end = int(end_str) if end_str else file_size - 1
+
+        end = min(end, file_size - 1)
+        if start >= file_size or start > end:
+            return Response(
+                status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
+                headers={"Content-Range": f"bytes */{file_size}"},
+            )
+
+        content_length = end - start + 1
+        headers = {
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+        }
+        return StreamingResponse(
+            _iter_file_range(target, start, end),
+            status_code=status.HTTP_206_PARTIAL_CONTENT,
+            headers=headers,
+            media_type=media_type,
+        )
+
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Accept-Ranges": "bytes"},
     )
 
 
@@ -298,13 +419,28 @@ def get_status(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/refresh", response_model=RefreshResponse, dependencies=[AdminDep])
-async def trigger_refresh(payload: RefreshRequest | None = None) -> RefreshResponse:
+async def trigger_refresh(
+    payload: RefreshRequest | None = None,
+    db: Session = Depends(get_db),
+) -> RefreshResponse:
     req = payload or RefreshRequest()
+    target_slug = (req.planet_slug or "").strip() or None
+    target_planet: Planet | None = None
+    if target_slug:
+        target_planet = db.execute(
+            select(Planet).where(Planet.slug == target_slug)
+        ).scalar_one_or_none()
+        if target_planet is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Planet not found",
+            )
+
     if is_pipeline_running():
         return RefreshResponse(status="busy", message="抓取任务正在后台进行中，请稍候。")
 
     if not req.force:
-        rem = cooldown_remaining_seconds()
+        rem = cooldown_remaining_seconds(target_slug)
         if rem > 0:
             return RefreshResponse(
                 status="cooldown",
@@ -313,9 +449,18 @@ async def trigger_refresh(payload: RefreshRequest | None = None) -> RefreshRespo
 
     # Run asynchronously so Cloudflare's 100s HTTP proxy timeout is never hit
     asyncio.create_task(
-        run_daily_fetch(trigger_type="manual", use_ai=req.use_ai, force=req.force)
+        run_daily_fetch(
+            trigger_type="manual",
+            use_ai=req.use_ai,
+            force=req.force,
+            planet_slug=target_slug,
+        )
     )
+    if target_planet is not None:
+        message = f"已触发「{target_planet.name}」后台采集，完成后将自动更新。"
+    else:
+        message = "已触发后台抓取与 AI 精选，完成后星系将自动更新。"
     return RefreshResponse(
         status="started",
-        message="已触发后台抓取与 AI 精选，完成后星系将自动更新。",
+        message=message,
     )

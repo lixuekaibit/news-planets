@@ -5,6 +5,7 @@ import {
   FileText,
   Flame,
   FolderArchive,
+  PlayCircle,
   RefreshCw,
   Sparkles,
   X,
@@ -18,6 +19,7 @@ interface PlanetNewsFeedProps {
   activePlanet: Planet | null;
   items: NewsItem[];
   loading: boolean;
+  refreshing?: boolean;
   activeDate: string;
   onClose: () => void;
   onRefresh: () => void;
@@ -28,6 +30,7 @@ export function PlanetNewsFeed({
   activePlanet,
   items,
   loading,
+  refreshing = false,
   activeDate,
   onClose,
   onRefresh,
@@ -125,7 +128,7 @@ export function PlanetNewsFeed({
           )}
 
           <div className="flex items-center gap-2 shrink-0">
-            {selectedItem && (
+            {selectedItem ? (
               <button
                 type="button"
                 disabled={loadingDetail}
@@ -135,6 +138,17 @@ export function PlanetNewsFeed({
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingDetail ? "animate-spin" : ""}`} />
                 <span className="hidden sm:inline">重新总结</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={Boolean(refreshing)}
+                onClick={onRefresh}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/8 hover:bg-white/16 px-3 py-1.5 text-xs text-slate-200 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="采集当前类目最新内容"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">{refreshing ? "采集中…" : "采集更新"}</span>
               </button>
             )}
             <button
@@ -156,7 +170,9 @@ export function PlanetNewsFeed({
               <div className="py-14 flex flex-col items-center justify-center text-center">
                 <div className="h-9 w-9 rounded-full border-2 border-[#79dce8]/30 border-t-[#79dce8] animate-spin" />
                 <p className="mt-4 text-sm font-medium text-white">
-                  正在抓取原文并生成详细中文 Markdown 总结…
+                  {selectedItem.content_type === "video"
+                    ? "正在按需下载视频并生成中文总结…"
+                    : "正在抓取原文与图片并生成 Markdown…"}
                 </p>
                 <p className="mt-1.5 text-xs text-slate-400">
                   生成后将自动按 xDownloder 规则归档到本地目录，下次点击秒开
@@ -186,6 +202,18 @@ export function PlanetNewsFeed({
               </div>
             ) : detail ? (
               <div>
+                {detail.content_type === "video" && detail.video_url && (
+                  <div className="mb-5 overflow-hidden rounded-2xl border border-white/15 bg-black/50 shadow-lg">
+                    <video
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={detail.video_url}
+                      className="w-full max-h-[420px] bg-black"
+                    />
+                  </div>
+                )}
+
                 <MarkdownView content={detail.detail_md} />
 
                 {/* Bottom archive path & external original link bar */}
@@ -228,14 +256,15 @@ export function PlanetNewsFeed({
                   {activePlanet.name} 在 {activeDate} 暂无热点数据。
                 </p>
                 <p className="mt-1 text-xs text-slate-300/75">
-                  点击下方按钮立即采集今日热点并运行本地 agy AI 精选。
+                  点击下方按钮立即采集当前类目热点并运行本地 agy AI 精选。
                 </p>
                 <button
                   type="button"
+                  disabled={Boolean(refreshing)}
                   onClick={onRefresh}
-                  className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer"
+                  className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  立即采集今日热点
+                  {refreshing ? "正在采集…" : "立即采集当前类目"}
                 </button>
               </div>
             ) : (
@@ -259,6 +288,12 @@ export function PlanetNewsFeed({
                         {String(idx + 1).padStart(2, "0")}
                       </span>
                       <span className="font-medium text-slate-200">{item.source_name}</span>
+                      {item.content_type === "video" && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/20 border border-emerald-300/30 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                          <PlayCircle className="h-2.5 w-2.5" />
+                          视频
+                        </span>
+                      )}
                       {item.ai_processed && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#79dce8]/15 px-2 py-0.5 text-[10px] text-[#a6eef7]">
                           <Sparkles className="h-2.5 w-2.5" />

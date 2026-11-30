@@ -33,6 +33,8 @@ export interface NewsItem {
   tags: string[];
   ai_processed: boolean;
   has_detail_md?: boolean;
+  content_type?: "article" | "video";
+  has_video?: boolean;
   published_at: string | null;
 }
 
@@ -50,6 +52,9 @@ export interface NewsDetail {
   tags: string[];
   detail_md: string;
   md_path: string | null;
+  content_type?: "article" | "video";
+  video_path?: string | null;
+  video_url?: string | null;
   ai_generated: boolean;
   cached: boolean;
 }

@@ -47,6 +47,12 @@ class Settings(BaseSettings):
 
     # Paths
     sources_config_path: str = str(BASE_DIR / "config" / "sources.yaml")
+    subscriptions_config_path: str = str(BASE_DIR / "config" / "subscriptions.yaml")
+    cookies_dir: str = str(BASE_DIR / "data" / "cookies")
+    ytdlp_cookies_from_browser: str = ""
+    ytdlp_bin: str = "yt-dlp"
+    video_download_timeout_seconds: int = 300
+    x_rss_bridge_base: str = ""
     frontend_dist_path: str = str(PROJECT_ROOT / "frontend" / "dist")
     md_archive_dir: str = "/Users/lixuekaibit/workspace/res"
 

@@ -36,6 +36,10 @@ const PLANET_SKINS_BY_SLUG: Record<string, PlanetVisualSkin> = {
     videoKey: "mars",
     filter: "hue-rotate(178deg) saturate(1.35) brightness(1.06) contrast(1.04)",
   },
+  subscriptions: {
+    videoKey: "earth",
+    filter: "hue-rotate(105deg) saturate(1.35) brightness(1.02) contrast(1.04)",
+  },
 };
 
 const FALLBACK_SKINS: PlanetVisualSkin[] = [
@@ -44,6 +48,7 @@ const FALLBACK_SKINS: PlanetVisualSkin[] = [
   PLANET_SKINS_BY_SLUG["product-design"],
   PLANET_SKINS_BY_SLUG.sports,
   PLANET_SKINS_BY_SLUG["science-space"],
+  PLANET_SKINS_BY_SLUG.subscriptions,
 ];
 
 function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
@@ -310,7 +315,14 @@ export default function App() {
         setStatus(nextStatus);
         if (!nextStatus.is_running) {
           setRefreshing(false);
-          await loadUniverse();
+          await loadUniverse(activeDate || undefined);
+          if (activePlanet) {
+            const refreshedNews = await api.getPlanetNews(
+              activePlanet.slug,
+              activeDate || nextStatus.latest_run?.digest_date
+            );
+            setPlanetNews(refreshedNews);
+          }
           if (nextStatus.latest_run?.status === "success") {
             showToast(`星系更新完成：新增 ${nextStatus.latest_run.saved_count} 条热点`);
           }
@@ -320,7 +332,7 @@ export default function App() {
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [status?.is_running, refreshing, loadUniverse, showToast]);
+  }, [status?.is_running, refreshing, activePlanet, activeDate, loadUniverse, showToast]);
 
   const handleDateChange = async (newDate: string) => {
     setActiveDate(newDate);
@@ -333,11 +345,11 @@ export default function App() {
     }
   };
 
-  const handleRefresh = async () => {
+  const handleRefresh = async (planetSlug?: string) => {
     setMenuOpen(false);
     try {
       setRefreshing(true);
-      const res = await api.triggerRefresh(true, false);
+      const res = await api.triggerRefresh(true, false, planetSlug);
       showToast(res.message);
       if (res.status !== "started" && res.status !== "busy") {
         setRefreshing(false);
@@ -494,7 +506,7 @@ export default function App() {
                 type="button"
                 className="enroll"
                 disabled={isBusy}
-                onClick={handleRefresh}
+                onClick={() => handleRefresh()}
               >
                 {isBusy ? "采集中…" : "刷新热点"}
               </button>
@@ -634,9 +646,10 @@ export default function App() {
         activePlanet={activePlanet}
         items={planetNews}
         loading={loadingNews}
+        refreshing={isBusy}
         activeDate={activeDate}
         onClose={() => setFeedOpen(false)}
-        onRefresh={handleRefresh}
+        onRefresh={() => handleRefresh(activePlanet?.slug)}
       />
 
       {/* Swipeable Bottom Total Planet Navigation */}

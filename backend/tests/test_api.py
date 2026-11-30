@@ -94,7 +94,7 @@ def test_private_auth_blocks_unauthenticated_and_allows_login(client: TestClient
     planets = client.get("/api/planets?date=2026-11-30")
     assert planets.status_code == 200
     data = planets.json()
-    assert len(data) == 5
+    assert len(data) == 6
     ai_planet = next(p for p in data if p["slug"] == "tech-business")
     assert ai_planet["news_count"] >= 1
 

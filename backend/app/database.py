@@ -54,6 +54,10 @@ def _migrate_sqlite_columns() -> None:
             conn.execute(text("ALTER TABLE news_items ADD COLUMN detail_md TEXT DEFAULT '' NOT NULL"))
         if "md_path" not in cols:
             conn.execute(text("ALTER TABLE news_items ADD COLUMN md_path VARCHAR(1024)"))
+        if "content_type" not in cols:
+            conn.execute(text("ALTER TABLE news_items ADD COLUMN content_type VARCHAR(24) DEFAULT 'article' NOT NULL"))
+        if "video_path" not in cols:
+            conn.execute(text("ALTER TABLE news_items ADD COLUMN video_path VARCHAR(1024)"))
 
 
 def get_db() -> Generator[Session, None, None]:

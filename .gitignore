@@ -211,6 +211,16 @@ tempCodeRunnerFile.py
 # Ruff stuff:
 .ruff_cache/
 
+# News Planets local runtime & frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
+
 # PyPI configuration file
 .pypirc
 

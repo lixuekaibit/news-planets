@@ -1,0 +1,321 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import desc, distinct, func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.config import settings
+from app.database import get_db
+from app.models import FetchRun, NewsItem, Planet
+from app.schemas import (
+    FetchRunOut,
+    NewsDetailOut,
+    NewsItemOut,
+    PlanetOut,
+    RefreshRequest,
+    RefreshResponse,
+)
+from app.security import AdminDep, ViewerDep
+from app.services.article_summarizer import generate_detailed_markdown
+from app.services.pipeline import (
+    cooldown_remaining_seconds,
+    current_digest_date,
+    is_pipeline_running,
+    run_daily_fetch,
+)
+
+router = APIRouter(prefix="/api", tags=["api"])
+
+
+def _resolve_target_date(db: Session, requested_date: str | None) -> str:
+    if requested_date:
+        return requested_date
+    latest = db.execute(
+        select(NewsItem.digest_date).order_by(desc(NewsItem.digest_date)).limit(1)
+    ).scalar_one_or_none()
+    return latest or current_digest_date()
+
+
+def _serialize_news_item(item: NewsItem, planet: Planet) -> NewsItemOut:
+    try:
+        tags = json.loads(item.tags_json) if item.tags_json else []
+        if not isinstance(tags, list):
+            tags = []
+    except json.JSONDecodeError:
+        tags = []
+
+    return NewsItemOut(
+        id=item.id,
+        planet_id=item.planet_id,
+        planet_slug=planet.slug,
+        planet_name=planet.name,
+        digest_date=item.digest_date,
+        source_name=item.source_name,
+        url=item.url,
+        original_title=item.original_title,
+        title_zh=item.title_zh,
+        summary_zh=item.summary_zh,
+        hot_score=item.hot_score,
+        tags=[str(t) for t in tags],
+        ai_processed=item.ai_processed,
+        has_detail_md=bool(item.detail_md),
+        published_at=item.published_at,
+    )
+
+
+@router.get("/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/dates", dependencies=[ViewerDep])
+def list_dates(db: Session = Depends(get_db)) -> dict:
+    rows = (
+        db.execute(
+            select(distinct(NewsItem.digest_date)).order_by(desc(NewsItem.digest_date)).limit(60)
+        )
+        .scalars()
+        .all()
+    )
+    today = current_digest_date()
+    dates = list(rows)
+    if today not in dates:
+        dates.insert(0, today)
+    active_date = rows[0] if rows else today
+    return {"dates": dates, "active_date": active_date, "today": today}
+
+
+@router.get("/planets", response_model=list[PlanetOut], dependencies=[ViewerDep])
+def list_planets(
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    db: Session = Depends(get_db),
+) -> list[PlanetOut]:
+    target_date = _resolve_target_date(db, date)
+    planets = (
+        db.execute(
+            select(Planet)
+            .options(selectinload(Planet.sources))
+            .order_by(Planet.sort_order.asc())
+        )
+        .scalars()
+        .all()
+    )
+
+    counts_rows = db.execute(
+        select(NewsItem.planet_id, func.count(NewsItem.id))
+        .where(NewsItem.digest_date == target_date)
+        .group_by(NewsItem.planet_id)
+    ).all()
+    counts_map = {pid: cnt for pid, cnt in counts_rows}
+
+    result: list[PlanetOut] = []
+    for planet in planets:
+        top_item = db.execute(
+            select(NewsItem.title_zh)
+            .where(NewsItem.planet_id == planet.id, NewsItem.digest_date == target_date)
+            .order_by(desc(NewsItem.hot_score), desc(NewsItem.id))
+            .limit(1)
+        ).scalar_one_or_none()
+
+        result.append(
+            PlanetOut(
+                id=planet.id,
+                slug=planet.slug,
+                name=planet.name,
+                english_name=planet.english_name,
+                description=planet.description,
+                color_primary=planet.color_primary,
+                color_secondary=planet.color_secondary,
+                atmosphere_color=planet.atmosphere_color,
+                orbit_radius=planet.orbit_radius,
+                planet_radius=planet.planet_radius,
+                orbit_speed=planet.orbit_speed,
+                has_ring=planet.has_ring,
+                texture_style=planet.texture_style,
+                sort_order=planet.sort_order,
+                news_count=int(counts_map.get(planet.id, 0)),
+                top_headline=top_item,
+                source_names=[s.name for s in planet.sources if s.enabled],
+            )
+        )
+    return result
+
+
+@router.get("/planets/{slug}/news", response_model=list[NewsItemOut], dependencies=[ViewerDep])
+def list_planet_news(
+    slug: str,
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    db: Session = Depends(get_db),
+) -> list[NewsItemOut]:
+    planet = db.execute(select(Planet).where(Planet.slug == slug)).scalar_one_or_none()
+    if planet is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Planet not found")
+
+    target_date = _resolve_target_date(db, date)
+    items = (
+        db.execute(
+            select(NewsItem)
+            .where(NewsItem.planet_id == planet.id, NewsItem.digest_date == target_date)
+            .order_by(desc(NewsItem.hot_score), desc(NewsItem.id))
+        )
+        .scalars()
+        .all()
+    )
+    return [_serialize_news_item(item, planet) for item in items]
+
+
+@router.get("/search", response_model=list[NewsItemOut], dependencies=[ViewerDep])
+def search_news(
+    q: str = Query(..., min_length=1, max_length=100),
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    db: Session = Depends(get_db),
+) -> list[NewsItemOut]:
+    keyword = f"%{q.strip()}%"
+    stmt = (
+        select(NewsItem, Planet)
+        .join(Planet, NewsItem.planet_id == Planet.id)
+        .where(
+            or_(
+                NewsItem.title_zh.ilike(keyword),
+                NewsItem.original_title.ilike(keyword),
+                NewsItem.summary_zh.ilike(keyword),
+                NewsItem.tags_json.ilike(keyword),
+                NewsItem.source_name.ilike(keyword),
+            )
+        )
+    )
+    if date:
+        stmt = stmt.where(NewsItem.digest_date == date)
+
+    rows = db.execute(
+        stmt.order_by(desc(NewsItem.digest_date), desc(NewsItem.hot_score)).limit(40)
+    ).all()
+    return [_serialize_news_item(item, planet) for item, planet in rows]
+
+
+@router.get("/news/{item_id}/detail", response_model=NewsDetailOut, dependencies=[ViewerDep])
+async def get_news_detail(
+    item_id: int,
+    regenerate: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> NewsDetailOut:
+    row = db.execute(
+        select(NewsItem, Planet)
+        .join(Planet, NewsItem.planet_id == Planet.id)
+        .where(NewsItem.id == item_id)
+    ).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="News item not found")
+
+    item, planet = row
+    try:
+        tags = json.loads(item.tags_json) if item.tags_json else []
+        if not isinstance(tags, list):
+            tags = []
+    except json.JSONDecodeError:
+        tags = []
+
+    from pathlib import Path
+
+    has_cached = bool(item.detail_md and item.md_path and Path(item.md_path).is_file())
+    if has_cached and not regenerate:
+        return NewsDetailOut(
+            id=item.id,
+            planet_slug=planet.slug,
+            planet_name=planet.name,
+            digest_date=item.digest_date,
+            source_name=item.source_name,
+            url=item.url,
+            original_title=item.original_title,
+            title_zh=item.title_zh,
+            summary_zh=item.summary_zh,
+            hot_score=item.hot_score,
+            tags=[str(t) for t in tags],
+            detail_md=item.detail_md,
+            md_path=item.md_path,
+            ai_generated=True,
+            cached=True,
+        )
+
+    detail_md, md_path, ai_generated = await generate_detailed_markdown(item, planet)
+    item.detail_md = detail_md
+    item.md_path = md_path
+    db.commit()
+    db.refresh(item)
+
+    return NewsDetailOut(
+        id=item.id,
+        planet_slug=planet.slug,
+        planet_name=planet.name,
+        digest_date=item.digest_date,
+        source_name=item.source_name,
+        url=item.url,
+        original_title=item.original_title,
+        title_zh=item.title_zh,
+        summary_zh=item.summary_zh,
+        hot_score=item.hot_score,
+        tags=[str(t) for t in tags],
+        detail_md=detail_md,
+        md_path=md_path,
+        ai_generated=ai_generated,
+        cached=False,
+    )
+
+
+@router.get("/status", dependencies=[ViewerDep])
+def get_status(db: Session = Depends(get_db)) -> dict:
+    latest_run = db.execute(
+        select(FetchRun).order_by(desc(FetchRun.id)).limit(1)
+    ).scalar_one_or_none()
+
+    run_out = (
+        FetchRunOut(
+            id=latest_run.id,
+            digest_date=latest_run.digest_date,
+            trigger_type=latest_run.trigger_type,
+            status=latest_run.status,
+            raw_count=latest_run.raw_count,
+            saved_count=latest_run.saved_count,
+            ai_used=latest_run.ai_used,
+            error_message=latest_run.error_message,
+            started_at=latest_run.started_at,
+            finished_at=latest_run.finished_at,
+        )
+        if latest_run
+        else None
+    )
+
+    return {
+        "is_running": is_pipeline_running(),
+        "cooldown_remaining_seconds": cooldown_remaining_seconds(),
+        "ai_enabled": settings.ai_enabled,
+        "schedule": f"{settings.daily_fetch_hour:02d}:{settings.daily_fetch_minute:02d} ({settings.scheduler_timezone})",
+        "latest_run": run_out,
+    }
+
+
+@router.post("/refresh", response_model=RefreshResponse, dependencies=[AdminDep])
+async def trigger_refresh(payload: RefreshRequest | None = None) -> RefreshResponse:
+    req = payload or RefreshRequest()
+    if is_pipeline_running():
+        return RefreshResponse(status="busy", message="抓取任务正在后台进行中，请稍候。")
+
+    if not req.force:
+        rem = cooldown_remaining_seconds()
+        if rem > 0:
+            return RefreshResponse(
+                status="cooldown",
+                message=f"刷新冷却中，请在 {rem} 秒后再试。",
+            )
+
+    # Run asynchronously so Cloudflare's 100s HTTP proxy timeout is never hit
+    asyncio.create_task(
+        run_daily_fetch(trigger_type="manual", use_ai=req.use_ai, force=req.force)
+    )
+    return RefreshResponse(
+        status="started",
+        message="已触发后台抓取与 AI 精选，完成后星系将自动更新。",
+    )

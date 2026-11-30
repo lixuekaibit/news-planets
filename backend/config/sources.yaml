@@ -1,0 +1,163 @@
+planets:
+  - slug: world-news
+    name: 全球新闻
+    english_name: World News
+    description: 国内外要闻直击，覆盖新华社、中新网、BBC 与 CNN 权威报道
+    color_primary: "#38bdf8"
+    color_secondary: "#1d4ed8"
+    atmosphere_color: "#60a5fa"
+    orbit_radius: 7.5
+    planet_radius: 1.15
+    orbit_speed: 0.24
+    has_ring: false
+    texture_style: oceanic
+    sort_order: 1
+    sources:
+      - name: 新华社
+        type: rss
+        url: https://news.google.com/rss/search?q=site:news.cn+OR+site:xinhuanet.com&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+        max_items: 12
+      - name: 中新网
+        type: rss
+        url: https://www.chinanews.com.cn/rss/scroll-news.xml
+        max_items: 12
+      - name: BBC News
+        type: rss
+        url: https://feeds.bbci.co.uk/news/world/rss.xml
+        max_items: 12
+      - name: CNN
+        type: rss
+        url: https://news.google.com/rss/search?q=site:cnn.com&hl=en-US&gl=US&ceid=US:en
+        max_items: 12
+
+  - slug: tech-business
+    name: 科技商业
+    english_name: Tech & AI Business
+    description: AI 前沿大模型、科技巨头动态、创投融资与消费电子趋势
+    color_primary: "#f59e0b"
+    color_secondary: "#b45309"
+    atmosphere_color: "#fbbf24"
+    orbit_radius: 11.5
+    planet_radius: 1.25
+    orbit_speed: 0.18
+    has_ring: true
+    texture_style: desert_storms
+    sort_order: 2
+    sources:
+      - name: OpenAI News
+        type: rss
+        url: https://openai.com/news/rss.xml
+        max_items: 10
+      - name: Hugging Face Blog
+        type: rss
+        url: https://huggingface.co/blog/feed.xml
+        max_items: 10
+      - name: MIT Tech Review AI
+        type: rss
+        url: https://www.technologyreview.com/topic/artificial-intelligence/feed
+        max_items: 10
+      - name: TechCrunch
+        type: rss
+        url: https://techcrunch.com/feed/
+        max_items: 12
+      - name: The Verge
+        type: rss
+        url: https://www.theverge.com/rss/index.xml
+        max_items: 12
+
+  - slug: product-design
+    name: 开发开源
+    english_name: Product & Dev
+    description: 热门开源项目、工程实践、新锐产品发布与交互设计灵感
+    color_primary: "#c084fc"
+    color_secondary: "#db2777"
+    atmosphere_color: "#e879f9"
+    orbit_radius: 15.5
+    planet_radius: 1.05
+    orbit_speed: 0.14
+    has_ring: false
+    texture_style: nebula
+    sort_order: 3
+    sources:
+      - name: Hacker News
+        type: hackernews
+        url: https://hacker-news.firebaseio.com/v0
+        max_items: 14
+      - name: GitHub Trending
+        type: github_trending
+        url: https://github.com/trending
+        max_items: 12
+      - name: Product Hunt
+        type: rss
+        url: https://www.producthunt.com/feed
+        max_items: 12
+      - name: Smashing Magazine
+        type: rss
+        url: https://www.smashingmagazine.com/feed/
+        max_items: 10
+
+  - slug: sports
+    name: 体育竞技
+    english_name: Sports
+    description: 聚焦 NBA、国际足球、NBL 篮球与中国体育每日赛况焦点
+    color_primary: "#fb7185"
+    color_secondary: "#ea580c"
+    atmosphere_color: "#fda4af"
+    orbit_radius: 19.5
+    planet_radius: 1.12
+    orbit_speed: 0.11
+    has_ring: false
+    texture_style: volcanic
+    sort_order: 4
+    sources:
+      - name: ESPN NBA
+        type: rss
+        url: https://www.espn.com/espn/rss/nba/news
+        max_items: 12
+      - name: RealGM Wiretap
+        type: rss
+        url: https://basketball.realgm.com/rss/wiretap/0/0.xml
+        max_items: 12
+      - name: 中文 NBA 快讯
+        type: rss
+        url: https://news.google.com/rss/search?q=NBA+when:3d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans
+        max_items: 12
+      - name: BBC 足球
+        type: rss
+        url: https://feeds.bbci.co.uk/sport/football/rss.xml
+        max_items: 12
+      - name: ESPN 足球
+        type: rss
+        url: https://www.espn.com/espn/rss/soccer/news
+        max_items: 10
+      - name: NBL 篮球
+        type: rss
+        url: https://news.google.com/rss/search?q=NBL+basketball+when:7d&hl=en-AU&gl=AU&ceid=AU:en
+        max_items: 10
+      - name: 中国体育
+        type: rss
+        url: https://www.chinanews.com.cn/rss/sports.xml
+        max_items: 12
+
+  - slug: science-space
+    name: 科学探索
+    english_name: Science & Space
+    description: 航天深空、前沿物理、生命科学与人类边界探索
+    color_primary: "#67e8f9"
+    color_secondary: "#0284c7"
+    atmosphere_color: "#a5f3fc"
+    orbit_radius: 23.5
+    planet_radius: 1.08
+    orbit_speed: 0.08
+    has_ring: true
+    texture_style: ice_giant
+    sort_order: 5
+    sources:
+      - name: NASA News
+        type: rss
+        url: https://www.nasa.gov/rss/dyn/breaking_news.rss
+        max_items: 12
+      - name: Ars Technica Science
+        type: rss
+        url: https://feeds.arstechnica.com/arstechnica/science
+        max_items: 12

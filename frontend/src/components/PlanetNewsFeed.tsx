@@ -1,0 +1,324 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  FileText,
+  Flame,
+  FolderArchive,
+  RefreshCw,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { api } from "../api/client";
+import type { NewsDetail, NewsItem, Planet } from "../types";
+import { MarkdownView } from "./MarkdownView";
+
+interface PlanetNewsFeedProps {
+  open: boolean;
+  activePlanet: Planet | null;
+  items: NewsItem[];
+  loading: boolean;
+  activeDate: string;
+  onClose: () => void;
+  onRefresh: () => void;
+}
+
+export function PlanetNewsFeed({
+  open,
+  activePlanet,
+  items,
+  loading,
+  activeDate,
+  onClose,
+  onRefresh,
+}: PlanetNewsFeedProps) {
+  const [selectedItem, setSelectedItem] = useState<NewsItem | null>(null);
+  const [detail, setDetail] = useState<NewsDetail | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState("");
+
+  // Reset detail view whenever planet or date changes or panel closes
+  useEffect(() => {
+    setSelectedItem(null);
+    setDetail(null);
+    setDetailError("");
+  }, [activePlanet?.slug, activeDate, open]);
+
+  const openDetail = async (item: NewsItem, regenerate = false) => {
+    setSelectedItem(item);
+    setLoadingDetail(true);
+    setDetailError("");
+    if (regenerate) setDetail(null);
+
+    try {
+      const res = await api.getNewsDetail(item.id, regenerate);
+      setDetail(res);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "生成详细总结失败");
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  if (!open || !activePlanet) return null;
+
+  return (
+    <section
+      aria-label={`${activePlanet.name} 今日热点`}
+      className="pointer-events-none fixed inset-x-0 top-[calc(96*var(--u))] bottom-[88px] z-20 flex items-start justify-center px-4 sm:px-6 pt-2"
+    >
+      <div className="pointer-events-auto glass-news-card w-full max-w-[990px] max-h-[min(70vh,700px)] flex flex-col rounded-3xl overflow-hidden">
+        {/* Compact frosted header */}
+        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/12">
+          {selectedItem ? (
+            <div className="min-w-0 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedItem(null);
+                  setDetail(null);
+                  setDetailError("");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1.5 text-xs font-medium text-white transition cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>返回列表</span>
+              </button>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <span className="font-medium text-[#a6eef7]">{selectedItem.source_name}</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="font-mono text-slate-400">{selectedItem.digest_date}</span>
+                  {detail?.cached && (
+                    <span className="rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] text-emerald-200">
+                      已归档缓存
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-planet-serif text-xl sm:text-2xl tracking-wider text-white leading-none">
+                  {activePlanet.name}
+                </h2>
+                <span className="h-[2px] w-6 rounded-full bg-[#79dce8]" />
+                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-mono text-[#a6eef7]">
+                  {activeDate}
+                </span>
+                <span className="text-xs text-slate-300/80">
+                  共 {items.length} 条热点 · 点击任意新闻展开详细中文总结
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {activePlanet.source_names.map((src) => (
+                  <span
+                    key={src}
+                    className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-slate-300"
+                  >
+                    {src}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 shrink-0">
+            {selectedItem && (
+              <button
+                type="button"
+                disabled={loadingDetail}
+                onClick={() => openDetail(selectedItem, true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/8 hover:bg-white/16 px-3 py-1.5 text-xs text-slate-200 transition cursor-pointer disabled:opacity-50"
+                title="重新抓取原文并生成详细中文 Markdown 总结"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingDetail ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">重新总结</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/8 text-slate-300 hover:bg-white/16 hover:text-white transition cursor-pointer"
+              title="收起热点框 (Esc)"
+              aria-label="收起热点框"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body: either Detailed Markdown Reader OR News List */}
+        {selectedItem ? (
+          <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 custom-scrollbar">
+            {loadingDetail ? (
+              <div className="py-14 flex flex-col items-center justify-center text-center">
+                <div className="h-9 w-9 rounded-full border-2 border-[#79dce8]/30 border-t-[#79dce8] animate-spin" />
+                <p className="mt-4 text-sm font-medium text-white">
+                  正在抓取原文并生成详细中文 Markdown 总结…
+                </p>
+                <p className="mt-1.5 text-xs text-slate-400">
+                  生成后将自动按 xDownloder 规则归档到本地目录，下次点击秒开
+                </p>
+              </div>
+            ) : detailError ? (
+              <div className="py-10 text-center">
+                <p className="text-sm text-rose-300">{detailError}</p>
+                <div className="mt-4 flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => openDetail(selectedItem, true)}
+                    className="rounded-full bg-white/12 hover:bg-white/20 px-4 py-2 text-xs text-white transition cursor-pointer"
+                  >
+                    重试生成
+                  </button>
+                  <a
+                    href={selectedItem.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#071227]"
+                  >
+                    <span>直接阅读原文</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              </div>
+            ) : detail ? (
+              <div>
+                <MarkdownView content={detail.detail_md} />
+
+                {/* Bottom archive path & external original link bar */}
+                <div className="mt-6 pt-4 border-t border-white/12 flex flex-wrap items-center justify-between gap-3">
+                  {detail.md_path && (
+                    <div
+                      className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 truncate max-w-full sm:max-w-[68%]"
+                      title={detail.md_path}
+                    >
+                      <FolderArchive className="h-3.5 w-3.5 text-[#79dce8] shrink-0" />
+                      <span className="truncate">已保存：{detail.md_path}</span>
+                    </div>
+                  )}
+
+                  <a
+                    href={detail.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_20px_rgba(255,255,255,0.3)] hover:brightness-105 transition shrink-0"
+                  >
+                    <span>在新窗口阅读原文</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-2.5 custom-scrollbar">
+            {loading ? (
+              [1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-24 rounded-2xl bg-white/[0.06] border border-white/10 animate-pulse"
+                />
+              ))
+            ) : items.length === 0 ? (
+              <div className="py-10 text-center px-4">
+                <p className="text-sm text-slate-200">
+                  {activePlanet.name} 在 {activeDate} 暂无热点数据。
+                </p>
+                <p className="mt-1 text-xs text-slate-300/75">
+                  点击下方按钮立即采集今日热点并运行本地 agy AI 精选。
+                </p>
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer"
+                >
+                  立即采集今日热点
+                </button>
+              </div>
+            ) : (
+              items.map((item, idx) => (
+                <div
+                  key={item.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openDetail(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openDetail(item);
+                    }
+                  }}
+                  className="group block w-full text-left rounded-2xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.11] hover:border-[#79dce8]/45 px-4 py-3.5 transition duration-200 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-[11px] text-slate-300/80">
+                      <span className="font-mono text-slate-400">
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
+                      <span className="font-medium text-slate-200">{item.source_name}</span>
+                      {item.ai_processed && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#79dce8]/15 px-2 py-0.5 text-[10px] text-[#a6eef7]">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          AI
+                        </span>
+                      )}
+                      {item.has_detail_md && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] text-emerald-200">
+                          <FileText className="h-2.5 w-2.5" />
+                          已归档 MD
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="inline-flex items-center gap-1 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-mono text-amber-200">
+                        <Flame className="h-3 w-3 text-amber-300" />
+                        <span>{item.hot_score}</span>
+                      </div>
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title="直接在新窗口打开原文"
+                        className="rounded-full p-1 text-slate-400 hover:bg-white/12 hover:text-[#79dce8] transition"
+                      >
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
+                  </div>
+
+                  <h3 className="mt-1.5 text-sm sm:text-[15px] font-semibold text-white group-hover:text-[#a6eef7] leading-snug">
+                    {item.title_zh}
+                  </h3>
+
+                  {item.summary_zh && (
+                    <p className="mt-1 text-xs text-slate-200/80 leading-relaxed line-clamp-2">
+                      {item.summary_zh}
+                    </p>
+                  )}
+
+                  {item.tags.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {item.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md bg-white/8 px-2 py-0.5 text-[10px] text-slate-200/90"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

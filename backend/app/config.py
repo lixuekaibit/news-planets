@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = BASE_DIR.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(PROJECT_ROOT / ".env"), str(BASE_DIR / ".env")),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Server
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+    # Database
+    database_url: str = f"sqlite:///{BASE_DIR / 'data' / 'news_planets.db'}"
+
+    # Security
+    app_access_token: str = ""
+    admin_api_key: str = ""
+    session_secret: str = secrets.token_hex(32)
+    trust_cloudflare_access: bool = False
+    cookie_secure: bool = False
+    rate_limit_requests_per_minute: int = 120
+    refresh_cooldown_seconds: int = 300
+
+    # Scheduler
+    daily_fetch_hour: int = 8
+    daily_fetch_minute: int = 0
+    scheduler_timezone: str = "Asia/Shanghai"
+
+    # Local agy CLI AI processor
+    ai_enabled: bool = True
+    agy_bin: str = "agy"
+    agy_model: str = ""
+    agy_effort: str = "low"
+    agy_timeout_seconds: int = 120
+    ai_max_items_per_planet: int = 12
+
+    # Paths
+    sources_config_path: str = str(BASE_DIR / "config" / "sources.yaml")
+    frontend_dist_path: str = str(PROJECT_ROOT / "frontend" / "dist")
+    md_archive_dir: str = "/Users/lixuekaibit/workspace/res"
+
+    @property
+    def auth_required(self) -> bool:
+        return bool(self.app_access_token.strip()) or self.trust_cloudflare_access
+
+    @property
+    def effective_admin_key(self) -> str:
+        return self.admin_api_key.strip() or self.app_access_token.strip()
+
+
+settings = Settings()

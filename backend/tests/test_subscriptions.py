@@ -22,8 +22,13 @@ from app.services.cookie_store import (
     load_httpx_cookies,
     resolve_cookie_file,
 )
+from app.services.fetcher import RawNewsCandidate, compute_url_hash
 from app.services.source_loader import sync_sources_from_yaml
-from app.services.subscription_fetcher import is_within_recent_two_days
+from app.services.subscription_fetcher import (
+    compute_content_fingerprint,
+    is_meaningful_subscription_item,
+    is_within_recent_two_days,
+)
 from app.services import x_fetcher
 from app.services.x_fetcher import (
     _parse_tweet_node,
@@ -589,3 +594,204 @@ def test_fetch_x_user_timeline_filters_recent_two_days_and_types(tmp_path: Path,
     assert items[0].content_type == "article"
     assert items[1].url == "https://x.com/testuser/status/202"
     assert items[1].content_type == "video"
+
+
+def test_is_meaningful_subscription_item():
+    assert is_meaningful_subscription_item("🤣🤣🤣") is False
+    assert is_meaningful_subscription_item("https://t.co/abc123") is False
+    assert is_meaningful_subscription_item("RT @alice: https://x.com/alice/status/1") is False
+    assert is_meaningful_subscription_item("哈哈哈") is False
+    assert is_meaningful_subscription_item("nice!", "RT @bob: ok") is False
+
+    assert (
+        is_meaningful_subscription_item(
+            "OpenAI 发布了最新的推理模型，支持多模态输入与更长上下文。"
+        )
+        is True
+    )
+    assert (
+        is_meaningful_subscription_item(
+            "OpenAI just released a major update for developers today."
+        )
+        is True
+    )
+    assert is_meaningful_subscription_item("Vlog", "", content_type="video") is True
+    assert is_meaningful_subscription_item("🤣🤣🤣", "", content_type="video") is True
+
+
+def test_compute_content_fingerprint():
+    fp_rt = compute_content_fingerprint(
+        "RT @a: 相同长正文内容用于测试跨账号转发指纹一致 https://t.co/1"
+    )
+    fp_orig = compute_content_fingerprint(
+        "相同长正文内容用于测试跨账号转发指纹一致 https://t.co/2"
+    )
+    assert fp_rt != ""
+    assert fp_rt == fp_orig
+
+    fp_en_1 = compute_content_fingerprint(
+        "RT @alice: Major AI announcement coming next week for developers https://t.co/1"
+    )
+    fp_en_2 = compute_content_fingerprint(
+        "major ai announcement coming next week for developers https://t.co/2"
+    )
+    assert fp_en_1 != ""
+    assert fp_en_1 == fp_en_2
+
+    assert compute_content_fingerprint("hi https://t.co/1") == ""
+
+
+def test_run_daily_fetch_filters_noise_and_duplicate_content(tmp_path: Path, monkeypatch):
+    orig_sub_path = settings.subscriptions_config_path
+    sub_yaml = tmp_path / "subscriptions.yaml"
+    feed_url = "https://example.com/test-sub-filter-rss.xml"
+    sub_yaml.write_text(
+        "subscriptions:\n"
+        "  - name: Test Sub Filter\n"
+        f"    url: {feed_url}\n"
+        "    type: subscription_feed\n"
+        "    max_items: 10\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(settings, "subscriptions_config_path", str(sub_yaml))
+    monkeypatch.setattr(pipeline_module, "_last_run_monotonic_by_scope", {})
+
+    now_utc = datetime.now(timezone.utc)
+    url_noise = "https://x.com/noise/status/9001"
+    url_orig = "https://x.com/alice/status/9002"
+    url_dup = "https://x.com/bob/status/9003"
+    url_video = "https://youtube.com/watch?v=testshort9004"
+    url_second_run_dup = "https://x.com/carol/status/9005"
+
+    call_count = {"n": 0}
+
+    async def fake_fetch_source(client, src, planet_slug, planet_name):
+        if src.url != feed_url:
+            return []
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return [
+                RawNewsCandidate(
+                    planet_id=src.planet_id,
+                    planet_slug=planet_slug,
+                    planet_name=planet_name,
+                    source_name=src.name,
+                    url=url_noise,
+                    url_hash=compute_url_hash(url_noise),
+                    title="🤣🤣🤣",
+                    excerpt="https://t.co/onlylink",
+                    published_at=now_utc,
+                    content_type="article",
+                ),
+                RawNewsCandidate(
+                    planet_id=src.planet_id,
+                    planet_slug=planet_slug,
+                    planet_name=planet_name,
+                    source_name=src.name,
+                    url=url_orig,
+                    url_hash=compute_url_hash(url_orig),
+                    title="深度解析：下一代大模型架构演进与推理优化实践指南",
+                    excerpt="",
+                    published_at=now_utc,
+                    content_type="article",
+                ),
+                RawNewsCandidate(
+                    planet_id=src.planet_id,
+                    planet_slug=planet_slug,
+                    planet_name=planet_name,
+                    source_name=src.name,
+                    url=url_dup,
+                    url_hash=compute_url_hash(url_dup),
+                    title="RT @alice: 深度解析：下一代大模型架构演进与推理优化实践指南 https://t.co/dup",
+                    excerpt="",
+                    published_at=now_utc,
+                    content_type="article",
+                ),
+                RawNewsCandidate(
+                    planet_id=src.planet_id,
+                    planet_slug=planet_slug,
+                    planet_name=planet_name,
+                    source_name=src.name,
+                    url=url_video,
+                    url_hash=compute_url_hash(url_video),
+                    title="Demo",
+                    excerpt="",
+                    published_at=now_utc,
+                    content_type="video",
+                ),
+            ]
+        return [
+            RawNewsCandidate(
+                planet_id=src.planet_id,
+                planet_slug=planet_slug,
+                planet_name=planet_name,
+                source_name=src.name,
+                url=url_second_run_dup,
+                url_hash=compute_url_hash(url_second_run_dup),
+                title="RT @bob: 深度解析：下一代大模型架构演进与推理优化实践指南 https://t.co/dup2",
+                excerpt="",
+                published_at=now_utc,
+                content_type="article",
+            )
+        ]
+
+    monkeypatch.setattr(pipeline_module, "fetch_source", fake_fetch_source)
+
+    init_db()
+    run_ids: list[int] = []
+    test_hashes = [
+        compute_url_hash(u)
+        for u in (url_noise, url_orig, url_dup, url_video, url_second_run_dup)
+    ]
+    try:
+        status_1, _, run_1 = asyncio.run(
+            pipeline_module.run_daily_fetch(
+                planet_slug="subscriptions",
+                use_ai=False,
+                force=True,
+            )
+        )
+        assert status_1 == "ok"
+        assert run_1 is not None
+        run_ids.append(run_1.id)
+        assert run_1.saved_count == 2
+
+        db = SessionLocal()
+        try:
+            saved_urls = {
+                row.url
+                for row in db.query(NewsItem)
+                .filter(NewsItem.url_hash.in_(test_hashes))
+                .all()
+            }
+            assert saved_urls == {url_orig, url_video}
+        finally:
+            db.close()
+
+        status_2, _, run_2 = asyncio.run(
+            pipeline_module.run_daily_fetch(
+                planet_slug="subscriptions",
+                use_ai=False,
+                force=True,
+            )
+        )
+        assert status_2 == "ok"
+        assert run_2 is not None
+        run_ids.append(run_2.id)
+        assert run_2.saved_count == 0
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(NewsItem).filter(NewsItem.url_hash.in_(test_hashes)).delete(
+                synchronize_session=False
+            )
+            db.query(NewsSource).filter(NewsSource.url == feed_url).delete()
+            if run_ids:
+                db.query(FetchRun).filter(FetchRun.id.in_(run_ids)).delete(
+                    synchronize_session=False
+                )
+            db.commit()
+            sync_sources_from_yaml(db, subscriptions_path=orig_sub_path)
+        finally:
+            db.close()

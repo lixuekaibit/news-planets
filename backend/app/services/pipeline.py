@@ -16,7 +16,11 @@ from app.models import FetchRun, NewsItem, Planet
 from app.services.ai_processor import curate_planet_news
 from app.services.fetcher import RawNewsCandidate, create_http_client, fetch_source
 from app.services.source_loader import sync_sources_from_yaml
-from app.services.subscription_fetcher import is_within_recent_two_days
+from app.services.subscription_fetcher import (
+    compute_content_fingerprint,
+    is_meaningful_subscription_item,
+    is_within_recent_two_days,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,16 +123,41 @@ async def run_daily_fetch(
                     # Deduplicate within batch and against already-saved items
                     fresh_candidates: list[RawNewsCandidate] = []
                     batch_seen: set[str] = set()
+                    existing_fingerprints: set[str] = set()
+                    batch_fingerprints: set[str] = set()
+                    if planet.slug == "subscriptions":
+                        existing_rows = db.execute(
+                            select(NewsItem.original_title, NewsItem.raw_excerpt).where(
+                                NewsItem.planet_id == planet.id
+                            )
+                        ).all()
+                        for orig_title, raw_exc in existing_rows:
+                            fp = compute_content_fingerprint(orig_title or "", raw_exc or "")
+                            if fp:
+                                existing_fingerprints.add(fp)
+
                     for batch in source_results:
                         total_raw += len(batch)
                         for cand in batch:
-                            if planet.slug == "subscriptions" and not is_within_recent_two_days(
-                                cand.published_at, settings.scheduler_timezone, digest_date
-                            ):
-                                continue
+                            if planet.slug == "subscriptions":
+                                if not is_within_recent_two_days(
+                                    cand.published_at, settings.scheduler_timezone, digest_date
+                                ):
+                                    continue
+                                if not is_meaningful_subscription_item(
+                                    cand.title, cand.excerpt, cand.content_type
+                                ):
+                                    continue
                             if cand.url_hash in existing_hashes or cand.url_hash in batch_seen:
                                 continue
+                            fp = ""
+                            if planet.slug == "subscriptions":
+                                fp = compute_content_fingerprint(cand.title, cand.excerpt)
+                                if fp and (fp in existing_fingerprints or fp in batch_fingerprints):
+                                    continue
                             batch_seen.add(cand.url_hash)
+                            if fp:
+                                batch_fingerprints.add(fp)
                             fresh_candidates.append(cand)
 
                     if fresh_candidates:
@@ -161,6 +190,10 @@ async def run_daily_fetch(
                             )
                             db.add(item)
                             existing_hashes.add(c.url_hash)
+                            if planet.slug == "subscriptions":
+                                saved_fp = compute_content_fingerprint(c.title, c.excerpt)
+                                if saved_fp:
+                                    existing_fingerprints.add(saved_fp)
                             total_saved += 1
 
                         db.commit()

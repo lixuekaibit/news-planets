@@ -1,7 +1,223 @@
-import React from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 
 interface MarkdownViewProps {
   content: string;
+}
+
+interface PreviewImage {
+  src: string;
+  alt: string;
+}
+
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 4;
+const ZOOM_STEP = 0.25;
+
+function clampScale(value: number): number {
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(value * 100) / 100));
+}
+
+function ImageLightbox({
+  image,
+  onClose,
+}: {
+  image: PreviewImage;
+  onClose: () => void;
+}) {
+  const [scale, setScale] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const dragStartRef = useRef({ x: 0, y: 0 });
+  const didDragRef = useRef(false);
+
+  useEffect(() => {
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+    setDragging(false);
+  }, [image.src]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
+  const applyScale = useCallback((updater: (prev: number) => number) => {
+    setScale((prev) => {
+      const next = clampScale(updater(prev));
+      if (next <= 1) {
+        setOffset({ x: 0, y: 0 });
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.15 : -0.15;
+      applyScale((prev) => prev + delta);
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [applyScale]);
+
+  useEffect(() => {
+    if (!dragging) return;
+
+    const onMouseMove = (e: MouseEvent) => {
+      didDragRef.current = true;
+      setOffset({
+        x: e.clientX - dragStartRef.current.x,
+        y: e.clientY - dragStartRef.current.y,
+      });
+    };
+
+    const onMouseUp = () => {
+      setDragging(false);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [dragging]);
+
+  const handleReset = () => {
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    if (e.target === e.currentTarget) {
+      onClose();
+    }
+  };
+
+  const handleImageMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
+    didDragRef.current = false;
+    if (scale <= 1) return;
+    e.preventDefault();
+    dragStartRef.current = {
+      x: e.clientX - offset.x,
+      y: e.clientY - offset.y,
+    };
+    setDragging(true);
+  };
+
+  const handleImageDoubleClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    e.stopPropagation();
+    applyScale((prev) => (prev === 1 ? 2 : 1));
+  };
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={image.alt || "图片预览"}
+      onClick={handleBackdropClick}
+      className="fixed inset-0 z-[100] flex flex-col bg-black/85 backdrop-blur-md select-none"
+    >
+      {/* Top toolbar */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex items-center justify-between gap-4 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-black/40"
+      >
+        <div className="min-w-0 truncate text-xs text-slate-300">
+          {image.alt || "图片预览"}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="min-w-[52px] text-center font-mono text-xs text-[#a6eef7]">
+            {Math.round(scale * 100)}%
+          </span>
+          <button
+            type="button"
+            disabled={scale <= MIN_SCALE}
+            onClick={() => applyScale((prev) => prev - ZOOM_STEP)}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-slate-200 hover:bg-white/20 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title="缩小 (-25%)"
+            aria-label="缩小"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={scale >= MAX_SCALE}
+            onClick={() => applyScale((prev) => prev + ZOOM_STEP)}
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-slate-200 hover:bg-white/20 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title="放大 (+25%)"
+            aria-label="放大"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex h-8 items-center gap-1 rounded-full bg-white/10 px-3 text-xs text-slate-200 hover:bg-white/20 transition cursor-pointer"
+            title="重置为 1:1"
+            aria-label="重置为 1:1"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>1:1</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-1 flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-slate-200 hover:bg-white/20 hover:text-white transition cursor-pointer"
+            title="关闭预览 (Esc)"
+            aria-label="关闭预览"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Image viewport */}
+      <div
+        ref={viewportRef}
+        onClick={handleBackdropClick}
+        className="flex-1 overflow-hidden flex items-center justify-center p-4 sm:p-8"
+      >
+        <img
+          src={image.src}
+          alt={image.alt}
+          draggable={false}
+          onMouseDown={handleImageMouseDown}
+          onDoubleClick={handleImageDoubleClick}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+          }}
+          className={`max-h-full max-w-full object-contain rounded-lg shadow-2xl ${
+            dragging ? "" : "transition-transform duration-150 ease-out"
+          } ${scale > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in"}`}
+        />
+      </div>
+    </div>,
+    document.body
+  );
 }
 
 function isSafeHref(href: string): boolean {
@@ -16,7 +232,10 @@ function isSafeMediaSrc(src: string): boolean {
   );
 }
 
-function renderInline(text: string): React.ReactNode[] {
+function renderInline(
+  text: string,
+  onImageClick: (src: string, alt: string) => void
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Matches ![alt](src), [label](url), **bold**, `code`, *italic*
   const pattern =
@@ -30,13 +249,17 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(text.slice(lastIndex, match.index));
     }
     if (match[3] !== undefined && isSafeMediaSrc(match[3])) {
+      const src = match[3];
+      const alt = match[2] || "图片";
       nodes.push(
         <img
           key={key++}
-          src={match[3]}
-          alt={match[2] || "图片"}
+          src={src}
+          alt={alt}
           loading="lazy"
-          className="my-2 max-h-[480px] rounded-xl border border-white/12 object-contain"
+          title="点击放大查看"
+          onClick={() => onImageClick(src, alt)}
+          className="my-2 max-h-[480px] rounded-xl border border-white/12 object-contain cursor-zoom-in hover:brightness-105 transition"
         />
       );
     } else if (match[4] && match[5] && isSafeHref(match[5])) {
@@ -83,6 +306,12 @@ function renderInline(text: string): React.ReactNode[] {
 }
 
 export function MarkdownView({ content }: MarkdownViewProps) {
+  const [previewImage, setPreviewImage] = useState<PreviewImage | null>(null);
+
+  const openPreview = useCallback((src: string, alt: string) => {
+    setPreviewImage({ src, alt });
+  }, []);
+
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const elements: React.ReactNode[] = [];
   let i = 0;
@@ -127,16 +356,20 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     // Standalone image block
     const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
     if (imgMatch && isSafeMediaSrc(imgMatch[2])) {
+      const src = imgMatch[2];
+      const alt = imgMatch[1] || "图片";
       elements.push(
         <figure
           key={key++}
           className="my-3.5 overflow-hidden rounded-2xl border border-white/12 bg-black/25 p-1.5"
         >
           <img
-            src={imgMatch[2]}
-            alt={imgMatch[1] || "图片"}
+            src={src}
+            alt={alt}
             loading="lazy"
-            className="mx-auto max-h-[480px] w-auto rounded-xl object-contain"
+            title="点击放大查看"
+            onClick={() => openPreview(src, alt)}
+            className="mx-auto max-h-[480px] w-auto rounded-xl object-contain cursor-zoom-in hover:brightness-105 transition"
           />
         </figure>
       );
@@ -148,7 +381,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
-      const body = renderInline(hMatch[2]);
+      const body = renderInline(hMatch[2], openPreview);
       if (level === 1) {
         elements.push(
           <h1
@@ -191,7 +424,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
           key={key++}
           className="my-3 border-l-2 border-[#79dce8]/60 bg-white/[0.04] rounded-r-xl px-4 py-2.5 text-xs sm:text-sm text-slate-200/90 leading-relaxed"
         >
-          {renderInline(quoteLines.join(" "))}
+          {renderInline(quoteLines.join(" "), openPreview)}
         </blockquote>
       );
       continue;
@@ -208,7 +441,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
         <ul key={key++} className="my-2.5 space-y-1.5 pl-4 list-disc marker:text-[#79dce8]">
           {listItems.map((li, idx) => (
             <li key={idx} className="text-xs sm:text-[13.5px] text-slate-200/90 leading-relaxed">
-              {renderInline(li)}
+              {renderInline(li, openPreview)}
             </li>
           ))}
         </ul>
@@ -227,7 +460,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
         <ol key={key++} className="my-2.5 space-y-1.5 pl-5 list-decimal marker:text-[#79dce8]">
           {listItems.map((li, idx) => (
             <li key={idx} className="text-xs sm:text-[13.5px] text-slate-200/90 leading-relaxed">
-              {renderInline(li)}
+              {renderInline(li, openPreview)}
             </li>
           ))}
         </ol>
@@ -254,10 +487,17 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     }
     elements.push(
       <p key={key++} className="my-2.5 text-xs sm:text-[13.5px] text-slate-200/90 leading-relaxed">
-        {renderInline(paraLines.join(" "))}
+        {renderInline(paraLines.join(" "), openPreview)}
       </p>
     );
   }
 
-  return <div className="markdown-body">{elements}</div>;
+  return (
+    <div className="markdown-body">
+      {elements}
+      {previewImage && (
+        <ImageLightbox image={previewImage} onClose={() => setPreviewImage(null)} />
+      )}
+    </div>
+  );
 }

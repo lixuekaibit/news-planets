@@ -19,6 +19,7 @@ interface PlanetNewsFeedProps {
   activePlanet: Planet | null;
   items: NewsItem[];
   loading: boolean;
+  refreshing?: boolean;
   activeDate: string;
   onClose: () => void;
   onRefresh: () => void;
@@ -29,6 +30,7 @@ export function PlanetNewsFeed({
   activePlanet,
   items,
   loading,
+  refreshing = false,
   activeDate,
   onClose,
   onRefresh,
@@ -126,7 +128,7 @@ export function PlanetNewsFeed({
           )}
 
           <div className="flex items-center gap-2 shrink-0">
-            {selectedItem && (
+            {selectedItem ? (
               <button
                 type="button"
                 disabled={loadingDetail}
@@ -136,6 +138,17 @@ export function PlanetNewsFeed({
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingDetail ? "animate-spin" : ""}`} />
                 <span className="hidden sm:inline">重新总结</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={Boolean(refreshing)}
+                onClick={onRefresh}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white/8 hover:bg-white/16 px-3 py-1.5 text-xs text-slate-200 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="采集当前类目最新内容"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">{refreshing ? "采集中…" : "采集更新"}</span>
               </button>
             )}
             <button
@@ -247,10 +260,11 @@ export function PlanetNewsFeed({
                 </p>
                 <button
                   type="button"
+                  disabled={Boolean(refreshing)}
                   onClick={onRefresh}
-                  className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer"
+                  className="mt-4 rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_24px_rgba(255,255,255,0.4)] hover:brightness-105 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  立即采集当前类目
+                  {refreshing ? "正在采集…" : "立即采集当前类目"}
                 </button>
               </div>
             ) : (

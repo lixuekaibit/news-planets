@@ -315,7 +315,7 @@ export default function App() {
         setStatus(nextStatus);
         if (!nextStatus.is_running) {
           setRefreshing(false);
-          await loadUniverse();
+          await loadUniverse(activeDate || undefined);
           if (activePlanet) {
             const refreshedNews = await api.getPlanetNews(
               activePlanet.slug,
@@ -646,6 +646,7 @@ export default function App() {
         activePlanet={activePlanet}
         items={planetNews}
         loading={loadingNews}
+        refreshing={isBusy}
         activeDate={activeDate}
         onClose={() => setFeedOpen(false)}
         onRefresh={() => handleRefresh(activePlanet?.slug)}

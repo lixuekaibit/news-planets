@@ -33,6 +33,40 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
 IGNORED_IMAGE_TOKENS = ("1x1", "pixel", "spacer", "blank.", "placeholder", "favicon", ".ico")
 
+ANTI_BOT_VERIFICATION_MARKERS = (
+    "当前环境异常",
+    "完成验证后即可继续访问",
+    "wappoc_appmsgcaptcha",
+    "环境异常，完成验证",
+    "访问过于频繁，请稍后再试",
+)
+
+
+def is_anti_bot_verification_page(raw_text: str) -> bool:
+    """Detect whether fetched HTML/text is an anti-bot human verification gate."""
+    if not raw_text:
+        return False
+    if ('id="js_content"' in raw_text or "id='js_content'" in raw_text) and len(raw_text) > 2000:
+        return False
+    return any(marker in raw_text for marker in ANTI_BOT_VERIFICATION_MARKERS)
+
+
+def _build_verification_blocked_markdown(item: NewsItem, planet: Planet) -> str:
+    """Build a friendly non-cached Markdown notice when the source triggers verification."""
+    title = item.title_zh or item.original_title
+    blocks: list[str] = [
+        f"# {title}",
+        f"- 来源：{item.source_name}\n- 所属星球：{planet.name}\n- 日期：{item.digest_date}",
+        "## 访问受限提示\n\n"
+        "目标平台触发了人机安全验证（如微信“当前环境异常，完成验证后即可继续访问”），"
+        "系统已自动停止抓取且未尝试绕过或缓存本提示内容。",
+    ]
+    existing_summary = (item.summary_zh or item.raw_excerpt or "").strip()
+    if existing_summary and not is_anti_bot_verification_page(existing_summary):
+        blocks.append(f"## 已有摘要\n\n{existing_summary}")
+    blocks.append(f"## 手动查看\n\n[点击打开原文并手动完成验证]({item.url})")
+    return _ensure_source_link_footer("\n\n".join(blocks), item.url)
+
 
 def sanitize_filename(title: str, max_len: int = 64) -> str:
     # Remove illegal path characters (/ \ \0 : * ? " < > |)
@@ -339,6 +373,8 @@ async def fetch_article_full_text(url: str, source_name: str = "") -> str:
             content_type = resp.headers.get("content-type", "").lower()
             if "text/html" not in content_type and "xml" not in content_type:
                 return ""
+            if is_anti_bot_verification_page(resp.text):
+                return ""
 
             soup = BeautifulSoup(resp.text, "html.parser")
             for tag in soup(["script", "style", "noscript", "header", "footer", "nav", "aside", "form"]):
@@ -518,6 +554,9 @@ async def fetch_subscription_article_markdown(
                 ctype = resp.headers.get("content-type", "").lower()
                 if "text/html" in ctype or "xml" in ctype or not ctype:
                     html_text = resp.text
+
+                if html_text and is_anti_bot_verification_page(html_text):
+                    return _build_verification_blocked_markdown(item, planet), ""
 
                 if html_text:
                     soup = BeautifulSoup(html_text, "html.parser")

@@ -14,7 +14,9 @@ from app.main import app
 from app.models import FetchRun, NewsItem, NewsSource, Planet
 from app.services import pipeline as pipeline_module
 from app.services.article_summarizer import (
+    fetch_article_full_text,
     fetch_subscription_article_markdown,
+    is_anti_bot_verification_page,
     rewrite_markdown_media_urls,
 )
 from app.services.cookie_store import (
@@ -893,3 +895,98 @@ def test_fetch_wechat_album_filters_dates_and_handles_single_dict():
     assert single_items[0].title == "Single Dict Article"
     assert single_items[0].url == "https://mp.weixin.qq.com/s?__biz=MzA3&mid=200&idx=1&sn=abc"
     assert single_items[0].published_at == datetime.fromtimestamp(now_ts, tz=timezone.utc)
+
+
+def test_is_anti_bot_verification_page():
+    assert is_anti_bot_verification_page("") is False
+
+    captcha_html = (
+        "<html><head><title>验证</title></head>"
+        "<body><div>当前环境异常，完成验证后即可继续访问</div>"
+        "<script>var url = '/mp/wappoc_appmsgcaptcha?poc_token=abc';</script>"
+        "</body></html>"
+    )
+    assert is_anti_bot_verification_page(captcha_html) is True
+
+    normal_article_html = (
+        "<html><body><div id=\"js_content\">"
+        + ("这是一篇正常的微信公众号长文章正文内容。" * 120)
+        + "</div></body></html>"
+    )
+    assert len(normal_article_html) > 2000
+    assert is_anti_bot_verification_page(normal_article_html) is False
+
+
+def test_fetch_subscription_article_markdown_blocks_wechat_captcha_without_caching(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+
+    captcha_html = (
+        "<html><body><p>当前环境异常，完成验证后即可继续访问</p>"
+        "<a href='/mp/wappoc_appmsgcaptcha'>去验证</a></body></html>"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=captcha_html,
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def mock_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_async_client)
+
+    planet = Planet(id=6, slug="subscriptions", name="我的订阅", english_name="Subscriptions")
+    item = NewsItem(
+        id=1001,
+        planet_id=6,
+        digest_date="2026-12-02",
+        source_name="WeChat Sub",
+        url="https://mp.weixin.qq.com/s/blocked-article",
+        url_hash="blocked-hash-1001",
+        original_title="Blocked WeChat Article",
+        title_zh="被验证拦截的微信文章",
+        summary_zh="这是原有摘要内容",
+        content_type="article",
+    )
+
+    md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
+    assert saved_path == ""
+    assert list(tmp_path.rglob("*.md")) == []
+    assert "被验证拦截的微信文章" in md
+    assert "人机安全验证" in md
+    assert "这是原有摘要内容" in md
+    assert f"[点击打开原文并手动完成验证]({item.url})" in md
+
+
+def test_fetch_article_full_text_returns_empty_on_wechat_captcha(monkeypatch):
+    captcha_html = (
+        "<html><body><article><p>当前环境异常，完成验证后即可继续访问</p>"
+        "<script>location.href='wappoc_appmsgcaptcha'</script></article></body></html>"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=captcha_html,
+            headers={"content-type": "text/html; charset=utf-8"},
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_async_client = httpx.AsyncClient
+
+    def mock_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", mock_async_client)
+
+    text = asyncio.run(fetch_article_full_text("https://mp.weixin.qq.com/s/blocked", "WeChat"))
+    assert text == ""

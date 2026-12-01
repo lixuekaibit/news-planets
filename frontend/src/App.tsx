@@ -80,7 +80,7 @@ function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
   return FALLBACK_SKINS[index % FALLBACK_SKINS.length];
 }
 
-const PLANET_ASSET_VERSION = '3';
+const PLANET_ASSET_VERSION = '4';
 
 interface PlanetSceneAssets {
   idleClip: string;
@@ -645,7 +645,7 @@ export default function App() {
       >
         <div className="sky-backdrop" aria-hidden="true" />
         <div className="sky-nebula" aria-hidden="true" />
-        <StarfieldCanvas />
+        {!activeScene && <StarfieldCanvas />}
         <div className="planet-orb-layer">
           {VIDEO_ORDER.map((key) => {
             const isEarth = key === "earth";

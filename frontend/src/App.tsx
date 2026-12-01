@@ -7,14 +7,29 @@ import { PlanetNewsFeed } from "./components/PlanetNewsFeed";
 import { SearchModal } from "./components/SearchModal";
 import type { AuthStatus, NewsItem, Planet, SystemStatus } from "./types";
 
-type VideoKey = "earth" | "venus" | "mars";
+type VideoKey =
+  | "earth"
+  | "venus"
+  | "mars"
+  | "neptune"
+  | "jupiter"
+  | "uranus"
+  | "mercury";
 
 interface PlanetVisualSkin {
   videoKey: VideoKey;
   filter: string;
 }
 
-const VIDEO_ORDER: VideoKey[] = ["earth", "venus", "mars"];
+const VIDEO_ORDER: VideoKey[] = [
+  "earth",
+  "venus",
+  "mars",
+  "neptune",
+  "jupiter",
+  "uranus",
+  "mercury",
+];
 
 const PLANET_SKINS_BY_SLUG: Record<string, PlanetVisualSkin> = {
   "world-news": {
@@ -26,24 +41,24 @@ const PLANET_SKINS_BY_SLUG: Record<string, PlanetVisualSkin> = {
     filter: "none",
   },
   "product-design": {
-    videoKey: "venus",
-    filter: "hue-rotate(225deg) saturate(1.45) contrast(1.06) brightness(0.95)",
+    videoKey: "uranus",
+    filter: "none",
   },
   sports: {
     videoKey: "mars",
     filter: "none",
   },
   "science-space": {
-    videoKey: "mars",
-    filter: "hue-rotate(178deg) saturate(1.35) brightness(1.06) contrast(1.04)",
+    videoKey: "neptune",
+    filter: "none",
   },
   subscriptions: {
-    videoKey: "earth",
-    filter: "hue-rotate(105deg) saturate(1.35) brightness(1.02) contrast(1.04)",
+    videoKey: "jupiter",
+    filter: "none",
   },
   data: {
-    videoKey: "venus",
-    filter: "hue-rotate(155deg) saturate(1.4) brightness(1.02) contrast(1.06)",
+    videoKey: "mercury",
+    filter: "none",
   },
 };
 
@@ -83,6 +98,26 @@ const PLANET_ASSETS: Record<
     still: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202133_0ba6de7c-285d-43dc-b7ab-8c54c73707cb.png",
     cutout: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202018_3d559490-f613-4ed7-a3bb-3b7e9fc90fb8.png",
   },
+  neptune: {
+    clip: "/planets/neptune_clip.mp4",
+    still: "/planets/neptune_still.png",
+    cutout: "/planets/neptune_cutout.png",
+  },
+  jupiter: {
+    clip: "/planets/jupiter_clip.mp4",
+    still: "/planets/jupiter_still.png",
+    cutout: "/planets/jupiter_cutout.png",
+  },
+  uranus: {
+    clip: "/planets/uranus_clip.mp4",
+    still: "/planets/uranus_still.png",
+    cutout: "/planets/uranus_cutout.png",
+  },
+  mercury: {
+    clip: "/planets/mercury_clip.mp4",
+    still: "/planets/mercury_still.png",
+    cutout: "/planets/mercury_cutout.png",
+  },
 };
 
 export default function App() {
@@ -104,6 +139,10 @@ export default function App() {
     earth: null,
     venus: null,
     mars: null,
+    neptune: null,
+    jupiter: null,
+    uranus: null,
+    mercury: null,
   });
   const navRowRef = useRef<HTMLDivElement>(null);
   const burgerRef = useRef<HTMLButtonElement>(null);
@@ -114,7 +153,7 @@ export default function App() {
   const prevPlanet = planets.length > 1 ? planets[prevIndex] : null;
   const nextPlanet = planets.length > 1 ? planets[nextIndex] : null;
 
-  // Resolve distinct 6-planet skins (base video + CSS color grading filter)
+  // Resolve distinct 7-planet skins (each with an independent planet video)
   const activeSkin = getPlanetSkin(activePlanet, activeIndex);
   const leftSkin = getPlanetSkin(prevPlanet, prevIndex);
   const rightSkin = getPlanetSkin(nextPlanet, nextIndex);
@@ -180,8 +219,11 @@ export default function App() {
   useEffect(() => {
     if (!auth || (auth.auth_required && !auth.authenticated)) return;
     const warmAll = () => {
-      warmVideo("venus");
-      warmVideo("mars");
+      for (const key of VIDEO_ORDER) {
+        if (key !== "earth") {
+          warmVideo(key);
+        }
+      }
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -404,49 +446,28 @@ export default function App() {
           filter: activeSkin.filter,
         }}
       >
-        <video
-          ref={(el) => {
-            videoRefs.current.earth = el;
-          }}
-          data-planet="earth"
-          className={activeVideoKey === "earth" ? "is-active" : ""}
-          autoPlay
-          muted
-          loop
-          playsInline
-          preload="auto"
-          src={PLANET_ASSETS.earth.clip}
-          poster={PLANET_ASSETS.earth.still}
-          aria-hidden="true"
-        />
-        <video
-          ref={(el) => {
-            videoRefs.current.venus = el;
-          }}
-          data-planet="venus"
-          className={activeVideoKey === "venus" ? "is-active" : ""}
-          muted
-          loop
-          playsInline
-          preload="none"
-          data-src={PLANET_ASSETS.venus.clip}
-          poster={PLANET_ASSETS.venus.still}
-          aria-hidden="true"
-        />
-        <video
-          ref={(el) => {
-            videoRefs.current.mars = el;
-          }}
-          data-planet="mars"
-          className={activeVideoKey === "mars" ? "is-active" : ""}
-          muted
-          loop
-          playsInline
-          preload="none"
-          data-src={PLANET_ASSETS.mars.clip}
-          poster={PLANET_ASSETS.mars.still}
-          aria-hidden="true"
-        />
+        {VIDEO_ORDER.map((key) => {
+          const isEarth = key === "earth";
+          return (
+            <video
+              key={key}
+              ref={(el) => {
+                videoRefs.current[key] = el;
+              }}
+              data-planet={key}
+              className={activeVideoKey === key ? "is-active" : ""}
+              autoPlay={isEarth}
+              muted
+              loop
+              playsInline
+              preload={isEarth ? "auto" : "none"}
+              src={isEarth ? PLANET_ASSETS.earth.clip : undefined}
+              data-src={isEarth ? undefined : PLANET_ASSETS[key].clip}
+              poster={PLANET_ASSETS[key].still}
+              aria-hidden="true"
+            />
+          );
+        })}
       </div>
 
       {/* Main Hero UI */}
@@ -578,7 +599,7 @@ export default function App() {
             </p>
 
             <div className="col cta">
-              {/* Left side planet slot — all 3 cut-outs pre-mounted, toggled via .is-shown */}
+              {/* Left side planet slot — all 7 cut-outs pre-mounted, toggled via .is-shown */}
               <button
                 className="planet planet-l"
                 type="button"
@@ -600,7 +621,7 @@ export default function App() {
                 ))}
               </button>
 
-              {/* Right side planet slot — all 3 cut-outs pre-mounted, toggled via .is-shown */}
+              {/* Right side planet slot — all 7 cut-outs pre-mounted, toggled via .is-shown */}
               <button
                 className="planet planet-r"
                 type="button"

@@ -176,3 +176,18 @@ planets:
     texture_style: oceanic
     sort_order: 6
     sources: []
+
+  - slug: data
+    name: 数据
+    english_name: Data Insights
+    description: 平台榜单与核心数据看板，按来源与周期分类呈现
+    color_primary: "#38bdf8"
+    color_secondary: "#0ea5e9"
+    atmosphere_color: "#7dd3fc"
+    orbit_radius: 31.5
+    planet_radius: 1.12
+    orbit_speed: 0.05
+    has_ring: true
+    texture_style: ice_giant
+    sort_order: 7
+    sources: []

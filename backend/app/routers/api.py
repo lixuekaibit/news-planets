@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
+import httpx
 from sqlalchemy import desc, distinct, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -15,6 +16,9 @@ from app.config import settings
 from app.database import get_db
 from app.models import FetchRun, NewsItem, Planet
 from app.schemas import (
+    DataConfigOut,
+    DataContentOut,
+    DataRefreshRequest,
     FetchRunOut,
     NewsDetailOut,
     NewsItemOut,
@@ -27,6 +31,13 @@ from app.services.article_summarizer import (
     build_media_url,
     generate_detailed_markdown,
     rewrite_markdown_media_urls,
+)
+from app.services.data_board import (
+    DataProviderError,
+    DataTabNotFoundError,
+    get_data_config,
+    read_data_content,
+    refresh_data_content,
 )
 from app.services.pipeline import (
     cooldown_remaining_seconds,
@@ -130,6 +141,13 @@ def list_planets(
             .limit(1)
         ).scalar_one_or_none()
 
+        source_names = [s.name for s in planet.sources if s.enabled]
+        news_count = int(counts_map.get(planet.id, 0))
+        if planet.slug == "data" and not source_names:
+            data_cfg = get_data_config()
+            source_names = [s.name for s in data_cfg.sources]
+            news_count = sum(len(s.categories) for s in data_cfg.sources)
+
         result.append(
             PlanetOut(
                 id=planet.id,
@@ -146,9 +164,9 @@ def list_planets(
                 has_ring=planet.has_ring,
                 texture_style=planet.texture_style,
                 sort_order=planet.sort_order,
-                news_count=int(counts_map.get(planet.id, 0)),
+                news_count=news_count,
                 top_headline=top_item,
-                source_names=[s.name for s in planet.sources if s.enabled],
+                source_names=source_names,
             )
         )
     return result
@@ -464,3 +482,39 @@ async def trigger_refresh(
         status="started",
         message=message,
     )
+
+
+@router.get("/data/config", response_model=DataConfigOut, dependencies=[ViewerDep])
+def get_data_board_config() -> DataConfigOut:
+    return get_data_config()
+
+
+@router.get("/data/content", response_model=DataContentOut, dependencies=[ViewerDep])
+def get_data_board_content(
+    source: str = Query(..., min_length=1, max_length=64),
+    category: str = Query(..., min_length=1, max_length=64),
+    date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+) -> DataContentOut:
+    target_date = date or current_digest_date()
+    try:
+        return read_data_content(source, category, target_date)
+    except DataTabNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/data/refresh", response_model=DataContentOut, dependencies=[AdminDep])
+async def refresh_data_board_content(payload: DataRefreshRequest) -> DataContentOut:
+    target_date = payload.date or current_digest_date()
+    try:
+        return await refresh_data_content(payload.source_id, payload.category_id, target_date)
+    except DataTabNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (DataProviderError, httpx.HTTPError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch upstream data: {exc}",
+        ) from exc

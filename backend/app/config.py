@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     # Paths
     sources_config_path: str = str(BASE_DIR / "config" / "sources.yaml")
     subscriptions_config_path: str = str(BASE_DIR / "config" / "subscriptions.yaml")
+    data_tabs_config_path: str = str(BASE_DIR / "config" / "data_tabs.yaml")
     cookies_dir: str = str(BASE_DIR / "data" / "cookies")
     ytdlp_cookies_from_browser: str = ""
     ytdlp_bin: str = "yt-dlp"

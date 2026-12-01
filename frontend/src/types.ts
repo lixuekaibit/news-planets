@@ -91,3 +91,33 @@ export interface DatesResponse {
   active_date: string;
   today: string;
 }
+
+export interface DataCategory {
+  id: string;
+  name: string;
+}
+
+export interface DataSourceConfig {
+  id: string;
+  name: string;
+  description: string;
+  categories: DataCategory[];
+}
+
+export interface DataConfigResponse {
+  sources: DataSourceConfig[];
+}
+
+export interface DataContentResponse {
+  source_id: string;
+  source_name: string;
+  category_id: string;
+  category_name: string;
+  requested_date: string;
+  actual_date: string | null;
+  is_fallback: boolean;
+  exists: boolean;
+  content_md: string;
+  md_path: string | null;
+  updated_at: string | null;
+}

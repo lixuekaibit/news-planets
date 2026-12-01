@@ -1,0 +1,27 @@
+sources:
+  - id: douyu
+    name: 斗鱼
+    description: 斗鱼个人主播流水榜单（熊掌数据）
+    enabled: true
+    categories:
+      - id: daily
+        name: 日排名
+        provider: douyu_bear_paw
+        params:
+          mode: daily
+          top_n: 50
+        archive_pattern: "douyu/personal_ranking_{date}_daily.md"
+      - id: last30
+        name: 月排名
+        provider: douyu_bear_paw
+        params:
+          mode: last30
+          top_n: 50
+        archive_pattern: "douyu/personal_ranking_{date}_last30.md"
+      - id: year
+        name: 年排名
+        provider: douyu_bear_paw
+        params:
+          mode: year
+          top_n: 50
+        archive_pattern: "douyu/personal_ranking_{date}_year.md"

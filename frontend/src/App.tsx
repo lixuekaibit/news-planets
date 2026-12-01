@@ -5,6 +5,7 @@ import { LoginGate } from "./components/LoginGate";
 import { PlanetBottomNav } from "./components/PlanetBottomNav";
 import { PlanetNewsFeed } from "./components/PlanetNewsFeed";
 import { SearchModal } from "./components/SearchModal";
+import { StarfieldCanvas } from "./components/StarfieldCanvas";
 import type { AuthStatus, NewsItem, Planet, SystemStatus } from "./types";
 
 type VideoKey =
@@ -442,10 +443,12 @@ export default function App() {
           if (feedOpen) setFeedOpen(false);
         }}
         style={{
-          backgroundImage: "url('/planets/space_bg.jpg')",
           filter: activeSkin.filter,
         }}
       >
+        <div className="sky-backdrop" aria-hidden="true" />
+        <div className="sky-nebula" aria-hidden="true" />
+        <StarfieldCanvas />
         <div className="planet-orb-layer">
           {VIDEO_ORDER.map((key) => {
             const isEarth = key === "earth";

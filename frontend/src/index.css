@@ -63,10 +63,38 @@
   position: absolute;
   inset: 0;
   z-index: 0;
+  background-color: #030711;
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
   transition: filter 0.35s ease;
+}
+
+.planet-orb-layer {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(82vmin, 880px);
+  height: min(82vmin, 880px);
+  transform: translate(-50%, -50%) scale(1);
+  transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(
+    circle at 50% 50%,
+    #000 56%,
+    rgba(0, 0, 0, 0.85) 64%,
+    transparent 74%
+  );
+  mask-image: radial-gradient(
+    circle at 50% 50%,
+    #000 56%,
+    rgba(0, 0, 0, 0.85) 64%,
+    transparent 74%
+  );
+}
+
+.sky.is-feed-open .planet-orb-layer {
+  transform: translate(-50%, 10vh) scale(1.26);
 }
 
 .sky video {
@@ -74,14 +102,24 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   opacity: 0;
-  transition: opacity 0.22s linear, filter 0.35s ease;
+  transition: opacity 0.28s ease, filter 0.35s ease;
 }
 
 .sky video.is-active {
   opacity: 1;
+}
+
+@media (max-width: 760px) {
+  .planet-orb-layer {
+    width: min(92vw, 520px);
+    height: min(92vw, 520px);
+  }
+  .sky.is-feed-open .planet-orb-layer {
+    transform: translate(-50%, 16vh) scale(1.18);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

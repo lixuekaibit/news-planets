@@ -84,19 +84,19 @@ const PLANET_ASSETS: Record<
   { clip: string; still: string; cutout: string }
 > = {
   earth: {
-    clip: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202422_3ffb4889-c520-432d-8458-038009eb40df.mp4",
-    still: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202133_508c64b8-a31e-4290-bdfc-1187df70e0a6.png",
-    cutout: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202005_3346cc4d-ec3b-44ab-825c-b18e49f5021a.png",
+    clip: "/planets/earth_clip.mp4",
+    still: "/planets/earth_still.png",
+    cutout: "/planets/earth_cutout.png",
   },
   venus: {
-    clip: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202422_b211cd74-013b-4dd3-bfd0-64491d8696fa.mp4",
-    still: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202133_cf55d1d8-7b59-4a64-80da-d72052ae974e.png",
-    cutout: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202012_640b239a-d08a-4200-adb2-741bbe129ac8.png",
+    clip: "/planets/venus_clip.mp4",
+    still: "/planets/venus_still.png",
+    cutout: "/planets/venus_cutout.png",
   },
   mars: {
-    clip: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202422_51eae59a-2459-4c84-907c-cc5edfe5fea7.mp4",
-    still: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202133_0ba6de7c-285d-43dc-b7ab-8c54c73707cb.png",
-    cutout: "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260827_202018_3d559490-f613-4ed7-a3bb-3b7e9fc90fb8.png",
+    clip: "/planets/mars_clip.mp4",
+    still: "/planets/mars_still.png",
+    cutout: "/planets/mars_cutout.png",
   },
   neptune: {
     clip: "/planets/neptune_clip.mp4",
@@ -435,39 +435,41 @@ export default function App() {
 
   return (
     <div className="stage">
-      {/* Full-viewport looping planet video backdrop */}
+      {/* Full-viewport space backdrop with centered looping planet orb */}
       <div
-        className="sky"
+        className={feedOpen ? "sky is-feed-open" : "sky"}
         onClick={() => {
           if (feedOpen) setFeedOpen(false);
         }}
         style={{
-          backgroundImage: `url(${PLANET_ASSETS[activeVideoKey].still})`,
+          backgroundImage: "url('/planets/space_bg.jpg')",
           filter: activeSkin.filter,
         }}
       >
-        {VIDEO_ORDER.map((key) => {
-          const isEarth = key === "earth";
-          return (
-            <video
-              key={key}
-              ref={(el) => {
-                videoRefs.current[key] = el;
-              }}
-              data-planet={key}
-              className={activeVideoKey === key ? "is-active" : ""}
-              autoPlay={isEarth}
-              muted
-              loop
-              playsInline
-              preload={isEarth ? "auto" : "none"}
-              src={isEarth ? PLANET_ASSETS.earth.clip : undefined}
-              data-src={isEarth ? undefined : PLANET_ASSETS[key].clip}
-              poster={PLANET_ASSETS[key].still}
-              aria-hidden="true"
-            />
-          );
-        })}
+        <div className="planet-orb-layer">
+          {VIDEO_ORDER.map((key) => {
+            const isEarth = key === "earth";
+            return (
+              <video
+                key={key}
+                ref={(el) => {
+                  videoRefs.current[key] = el;
+                }}
+                data-planet={key}
+                className={activeVideoKey === key ? "is-active" : ""}
+                autoPlay={isEarth}
+                muted
+                loop
+                playsInline
+                preload={isEarth ? "auto" : "none"}
+                src={isEarth ? PLANET_ASSETS.earth.clip : undefined}
+                data-src={isEarth ? undefined : PLANET_ASSETS[key].clip}
+                poster={PLANET_ASSETS[key].still}
+                aria-hidden="true"
+              />
+            );
+          })}
+        </div>
       </div>
 
       {/* Main Hero UI */}

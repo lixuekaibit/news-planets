@@ -71,7 +71,7 @@
 .sky-backdrop {
   position: absolute;
   inset: -6%;
-  background-image: url("/planets/space_bg.jpg");
+  background-image: url("/planets/space_bg.jpg?v=2");
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;

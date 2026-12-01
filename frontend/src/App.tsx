@@ -80,44 +80,46 @@ function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
   return FALLBACK_SKINS[index % FALLBACK_SKINS.length];
 }
 
+const PLANET_ASSET_VERSION = '2';
+
 const PLANET_ASSETS: Record<
   VideoKey,
   { clip: string; still: string; cutout: string }
 > = {
   earth: {
-    clip: "/planets/earth_clip.mp4",
-    still: "/planets/earth_still.png",
-    cutout: "/planets/earth_cutout.png",
+    clip: `/planets/earth_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/earth_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/earth_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   venus: {
-    clip: "/planets/venus_clip.mp4",
-    still: "/planets/venus_still.png",
-    cutout: "/planets/venus_cutout.png",
+    clip: `/planets/venus_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/venus_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/venus_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   mars: {
-    clip: "/planets/mars_clip.mp4",
-    still: "/planets/mars_still.png",
-    cutout: "/planets/mars_cutout.png",
+    clip: `/planets/mars_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/mars_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/mars_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   neptune: {
-    clip: "/planets/neptune_clip.mp4",
-    still: "/planets/neptune_still.png",
-    cutout: "/planets/neptune_cutout.png",
+    clip: `/planets/neptune_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/neptune_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/neptune_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   jupiter: {
-    clip: "/planets/jupiter_clip.mp4",
-    still: "/planets/jupiter_still.png",
-    cutout: "/planets/jupiter_cutout.png",
+    clip: `/planets/jupiter_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/jupiter_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/jupiter_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   uranus: {
-    clip: "/planets/uranus_clip.mp4",
-    still: "/planets/uranus_still.png",
-    cutout: "/planets/uranus_cutout.png",
+    clip: `/planets/uranus_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/uranus_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/uranus_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
   mercury: {
-    clip: "/planets/mercury_clip.mp4",
-    still: "/planets/mercury_still.png",
-    cutout: "/planets/mercury_cutout.png",
+    clip: `/planets/mercury_clip.mp4?v=${PLANET_ASSET_VERSION}`,
+    still: `/planets/mercury_still.png?v=${PLANET_ASSET_VERSION}`,
+    cutout: `/planets/mercury_cutout.png?v=${PLANET_ASSET_VERSION}`,
   },
 };
 

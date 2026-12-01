@@ -9,7 +9,7 @@ import shutil
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
 import feedparser
@@ -379,6 +379,124 @@ async def fetch_subscription_feed(
     return results
 
 
+def is_wechat_album_url(url: str) -> bool:
+    """Return True iff url points to a WeChat Official Account album page."""
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host == "mp.weixin.qq.com" and parsed.path.startswith("/mp/appmsgalbum")
+
+
+def _build_wechat_album_json_url(url: str, count: int) -> str:
+    """Rebuild a WeChat album URL into its getalbum JSON endpoint."""
+    parsed = urlparse(url.strip())
+    params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    params["action"] = "getalbum"
+    params["f"] = "json"
+    params["count"] = str(max(10, min(count, 30)))
+    return urlunparse(parsed._replace(query=urlencode(params), fragment=""))
+
+
+async def fetch_wechat_album(
+    client: httpx.AsyncClient,
+    source: NewsSource,
+    planet_slug: str,
+    planet_name: str,
+) -> list[RawNewsCandidate]:
+    """Fetch recent articles from a WeChat Official Account album JSON endpoint."""
+    json_url = _build_wechat_album_json_url(source.url, source.max_items)
+    cookies = load_httpx_cookies(source.url, source.name)
+    resp = await client.get(json_url, cookies=cookies)
+    resp.raise_for_status()
+
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        logger.warning("WeChat album returned non-JSON for %s: %s", source.url, exc)
+        return []
+
+    if not isinstance(payload, dict):
+        logger.warning("WeChat album returned unexpected payload for %s", source.url)
+        return []
+
+    base_resp = payload.get("base_resp")
+    if isinstance(base_resp, dict) and base_resp.get("ret") not in (0, None):
+        logger.warning(
+            "WeChat album API error for %s: ret=%s errmsg=%s",
+            source.url,
+            base_resp.get("ret"),
+            base_resp.get("errmsg"),
+        )
+        return []
+
+    article_list = (payload.get("getalbum_resp") or {}).get("article_list")
+    if isinstance(article_list, dict):
+        article_list = [article_list]
+    if not isinstance(article_list, list):
+        return []
+
+    results: list[RawNewsCandidate] = []
+    seen_hashes: set[str] = set()
+    for idx, item in enumerate(article_list):
+        if not isinstance(item, dict):
+            continue
+
+        raw_ct = item.get("create_time")
+        ts: int | None = None
+        if isinstance(raw_ct, int) and not isinstance(raw_ct, bool):
+            ts = raw_ct
+        elif isinstance(raw_ct, str) and raw_ct.strip().isdigit():
+            ts = int(raw_ct.strip())
+        if ts is None or ts <= 0:
+            continue
+
+        try:
+            pub_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            continue
+
+        if not is_within_recent_two_days(pub_dt, settings.scheduler_timezone):
+            continue
+
+        title = clean_html_text(str(item.get("title") or ""), max_len=240)
+        if not title:
+            continue
+
+        raw_url = str(item.get("url") or "").strip()
+        if raw_url.startswith("http://mp.weixin.qq.com/"):
+            raw_url = "https://" + raw_url[len("http://") :]
+        if not is_safe_http_url(raw_url):
+            continue
+
+        norm_url = normalize_url(raw_url)
+        url_hash = compute_url_hash(norm_url)
+        if url_hash in seen_hashes:
+            continue
+        seen_hashes.add(url_hash)
+
+        results.append(
+            RawNewsCandidate(
+                planet_id=source.planet_id,
+                planet_slug=planet_slug,
+                planet_name=planet_name,
+                source_name=source.name,
+                url=norm_url,
+                url_hash=url_hash,
+                title=title,
+                excerpt="",
+                published_at=pub_dt,
+                base_score=max(45, 86 - idx * 3),
+                content_type="article",
+            )
+        )
+        if len(results) >= source.max_items:
+            break
+
+    return results
+
+
 async def fetch_subscription_auto(
     client: httpx.AsyncClient,
     source: NewsSource,
@@ -405,6 +523,9 @@ async def fetch_subscription_auto(
             except Exception as exc:
                 logger.debug("X RSS bridge fallback failed for %s: %s", rss_url, exc)
         return []
+
+    if is_wechat_album_url(source.url):
+        return await fetch_wechat_album(client, source, planet_slug, planet_name)
 
     if detect_content_type(source.url, source.source_type) == "video":
         return await fetch_subscription_video(client, source, planet_slug, planet_name)

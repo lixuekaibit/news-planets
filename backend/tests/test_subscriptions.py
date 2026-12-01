@@ -26,7 +26,10 @@ from app.services.fetcher import RawNewsCandidate, compute_url_hash
 from app.services.source_loader import sync_sources_from_yaml
 from app.services.subscription_fetcher import (
     compute_content_fingerprint,
+    fetch_subscription_auto,
+    fetch_wechat_album,
     is_meaningful_subscription_item,
+    is_wechat_album_url,
     is_within_recent_two_days,
 )
 from app.services import x_fetcher
@@ -795,3 +798,98 @@ def test_run_daily_fetch_filters_noise_and_duplicate_content(tmp_path: Path, mon
             sync_sources_from_yaml(db, subscriptions_path=orig_sub_path)
         finally:
             db.close()
+
+
+def test_is_wechat_album_url():
+    assert (
+        is_wechat_album_url(
+            "https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzA3&action=getalbum&album_id=123#wechat_redirect"
+        )
+        is True
+    )
+    assert is_wechat_album_url("https://MP.WEIXIN.QQ.COM/mp/appmsgalbum?album_id=123") is True
+    assert is_wechat_album_url("https://mp.weixin.qq.com/s/abcdefg") is False
+    assert is_wechat_album_url("https://example.com/mp/appmsgalbum?album_id=123") is False
+
+
+def test_fetch_wechat_album_filters_dates_and_handles_single_dict():
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    old_ts = int((datetime.now(timezone.utc) - timedelta(days=10)).timestamp())
+    captured_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(request.url))
+        if "single=1" in str(request.url):
+            payload = {
+                "base_resp": {"ret": 0},
+                "getalbum_resp": {
+                    "article_list": {
+                        "title": "Single Dict Article",
+                        "url": "http://mp.weixin.qq.com/s?__biz=MzA3&mid=200&idx=1&sn=abc",
+                        "create_time": str(now_ts),
+                    }
+                },
+            }
+        else:
+            payload = {
+                "base_resp": {"ret": 0},
+                "getalbum_resp": {
+                    "article_list": [
+                        {
+                            "title": "Recent WeChat Album Article",
+                            "url": "http://mp.weixin.qq.com/s?__biz=MzA3&mid=100&idx=1&sn=xyz&utm_source=wx",
+                            "create_time": now_ts,
+                        },
+                        {
+                            "title": "Old WeChat Album Article",
+                            "url": "https://mp.weixin.qq.com/s?__biz=MzA3&mid=99&idx=1&sn=old",
+                            "create_time": old_ts,
+                        },
+                    ]
+                },
+            }
+        return httpx.Response(200, json=payload)
+
+    source = NewsSource(
+        id=1,
+        planet_id=6,
+        name="WeChat Album",
+        url="https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzA3&action=getalbum&album_id=123",
+        source_type="subscription_auto",
+        max_items=8,
+    )
+
+    async def run_cases():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport) as client:
+            items = await fetch_subscription_auto(client, source, "subscriptions", "我的订阅")
+            single_source = NewsSource(
+                id=2,
+                planet_id=6,
+                name="WeChat Album Single",
+                url="https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzA3&album_id=456&single=1",
+                source_type="subscription_auto",
+                max_items=12,
+            )
+            single_items = await fetch_wechat_album(client, single_source, "subscriptions", "我的订阅")
+        return items, single_items
+
+    items, single_items = asyncio.run(run_cases())
+
+    assert len(captured_urls) == 2
+    assert "f=json" in captured_urls[0]
+    assert "count=10" in captured_urls[0]
+    assert "f=json" in captured_urls[1]
+    assert "count=12" in captured_urls[1]
+
+    assert len(items) == 1
+    assert items[0].title == "Recent WeChat Album Article"
+    assert items[0].url.startswith("https://mp.weixin.qq.com/s?")
+    assert "utm_source" not in items[0].url
+    assert items[0].published_at == datetime.fromtimestamp(now_ts, tz=timezone.utc)
+    assert items[0].content_type == "article"
+
+    assert len(single_items) == 1
+    assert single_items[0].title == "Single Dict Article"
+    assert single_items[0].url == "https://mp.weixin.qq.com/s?__biz=MzA3&mid=200&idx=1&sn=abc"
+    assert single_items[0].published_at == datetime.fromtimestamp(now_ts, tz=timezone.utc)

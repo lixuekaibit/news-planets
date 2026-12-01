@@ -285,16 +285,6 @@
   height: calc(88 * var(--u));
 }
 
-.navbar::after {
-  content: "";
-  position: absolute;
-  left: calc(25 * var(--u));
-  right: calc(49 * var(--u));
-  top: calc(86 * var(--u));
-  height: calc(2 * var(--u));
-  background: var(--rule);
-}
-
 .navrow {
   position: absolute;
   left: calc(25 * var(--u));
@@ -776,10 +766,6 @@ p.lede {
       --vshift: calc(max(0px, (100dvh - var(--dh-px))) * 0.38);
     }
   }
-  .navbar::after {
-    left: calc(25 * var(--u));
-    right: calc(25 * var(--u));
-  }
   p.lede br {
     display: none;
   }
@@ -810,11 +796,6 @@ p.lede {
   }
   .navbar {
     height: calc(76 * var(--u));
-  }
-  .navbar::after {
-    left: calc(24 * var(--u));
-    right: calc(24 * var(--u));
-    top: calc(74 * var(--u));
   }
   .navrow {
     left: calc(24 * var(--u));
@@ -1051,7 +1032,6 @@ p.lede {
   will-change: transform;
 }
 
-.anim .navbar::after,
 .anim .links > [aria-current="page"]::after,
 .anim .rule span {
   transform: scaleX(0);
@@ -1076,9 +1056,6 @@ p.lede {
   animation: ent-fade 1.6s var(--e-slow) 0.25s both;
 }
 
-.anim.play .navbar::after {
-  animation: ent-draw 0.9s var(--e-expo) 0.12s both;
-}
 
 .anim.play .logo {
   --rise: calc(8 * var(--u));

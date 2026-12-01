@@ -80,7 +80,7 @@ function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
   return FALLBACK_SKINS[index % FALLBACK_SKINS.length];
 }
 
-const PLANET_ASSET_VERSION = '5';
+const PLANET_ASSET_VERSION = '6';
 
 interface PlanetSceneAssets {
   idleClip: string;

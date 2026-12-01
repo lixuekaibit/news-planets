@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api/client";
+import { DataBoardFeed } from "./components/DataBoardFeed";
 import { LoginGate } from "./components/LoginGate";
 import { PlanetBottomNav } from "./components/PlanetBottomNav";
 import { PlanetNewsFeed } from "./components/PlanetNewsFeed";
@@ -40,6 +41,10 @@ const PLANET_SKINS_BY_SLUG: Record<string, PlanetVisualSkin> = {
     videoKey: "earth",
     filter: "hue-rotate(105deg) saturate(1.35) brightness(1.02) contrast(1.04)",
   },
+  data: {
+    videoKey: "venus",
+    filter: "hue-rotate(155deg) saturate(1.4) brightness(1.02) contrast(1.06)",
+  },
 };
 
 const FALLBACK_SKINS: PlanetVisualSkin[] = [
@@ -49,6 +54,7 @@ const FALLBACK_SKINS: PlanetVisualSkin[] = [
   PLANET_SKINS_BY_SLUG.sports,
   PLANET_SKINS_BY_SLUG["science-space"],
   PLANET_SKINS_BY_SLUG.subscriptions,
+  PLANET_SKINS_BY_SLUG.data,
 ];
 
 function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
@@ -258,7 +264,7 @@ export default function App() {
   }, [auth, loadUniverse, showToast]);
 
   useEffect(() => {
-    if (!activePlanet || !activeDate) {
+    if (!activePlanet || !activeDate || activePlanet.slug === "data") {
       setPlanetNews([]);
       return;
     }
@@ -316,7 +322,7 @@ export default function App() {
         if (!nextStatus.is_running) {
           setRefreshing(false);
           await loadUniverse(activeDate || undefined);
-          if (activePlanet) {
+          if (activePlanet && activePlanet.slug !== "data") {
             const refreshedNews = await api.getPlanetNews(
               activePlanet.slug,
               activeDate || nextStatus.latest_run?.digest_date
@@ -557,11 +563,17 @@ export default function App() {
                 : "每日自动抓取全球科技热点，经本地 AI 精选呈现。"}
               <br />
               {activeDate
-                ? `${activeDate} · 今日精选 ${activePlanet?.news_count ?? 0} 条热点${
-                    activePlanet?.top_headline
-                      ? ` · ${activePlanet.top_headline.slice(0, 24)}`
-                      : ""
-                  }`
+                ? activePlanet?.slug === "data"
+                  ? `${activeDate} · 已接入 ${
+                      activePlanet.source_names.length > 0
+                        ? activePlanet.source_names.join("、")
+                        : "多源数据"
+                    } · 共 ${activePlanet.news_count} 个数据看板`
+                  : `${activeDate} · 今日精选 ${activePlanet?.news_count ?? 0} 条热点${
+                      activePlanet?.top_headline
+                        ? ` · ${activePlanet.top_headline.slice(0, 24)}`
+                        : ""
+                    }`
                 : "正在加载今日星系热点"}
             </p>
 
@@ -615,7 +627,7 @@ export default function App() {
                 className="cta-btn"
                 onClick={() => setFeedOpen(true)}
               >
-                探索今日热点
+                {activePlanet?.slug === "data" ? "探索数据看板" : "探索今日热点"}
               </button>
 
               <button
@@ -640,17 +652,27 @@ export default function App() {
         )}
       </div>
 
-      {/* In-page Frosted Glass Daily Hot News Card hovering above the planet */}
-      <PlanetNewsFeed
-        open={feedOpen}
-        activePlanet={activePlanet}
-        items={planetNews}
-        loading={loadingNews}
-        refreshing={isBusy}
-        activeDate={activeDate}
-        onClose={() => setFeedOpen(false)}
-        onRefresh={() => handleRefresh(activePlanet?.slug)}
-      />
+      {/* In-page Frosted Glass Daily Hot News Card or Data Board hovering above the planet */}
+      {activePlanet?.slug === "data" ? (
+        <DataBoardFeed
+          open={feedOpen}
+          activePlanet={activePlanet}
+          activeDate={activeDate}
+          onClose={() => setFeedOpen(false)}
+          onToast={showToast}
+        />
+      ) : (
+        <PlanetNewsFeed
+          open={feedOpen}
+          activePlanet={activePlanet}
+          items={planetNews}
+          loading={loadingNews}
+          refreshing={isBusy}
+          activeDate={activeDate}
+          onClose={() => setFeedOpen(false)}
+          onRefresh={() => handleRefresh(activePlanet?.slug)}
+        />
+      )}
 
       {/* Swipeable Bottom Total Planet Navigation */}
       <PlanetBottomNav

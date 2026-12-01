@@ -98,3 +98,39 @@ class RefreshResponse(BaseModel):
     status: str
     message: str
     run: FetchRunOut | None = None
+
+
+class DataCategoryOut(BaseModel):
+    id: str
+    name: str
+
+
+class DataSourceOut(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    categories: list[DataCategoryOut] = Field(default_factory=list)
+
+
+class DataConfigOut(BaseModel):
+    sources: list[DataSourceOut] = Field(default_factory=list)
+
+
+class DataContentOut(BaseModel):
+    source_id: str
+    source_name: str
+    category_id: str
+    category_name: str
+    requested_date: str
+    actual_date: str | None = None
+    is_fallback: bool = False
+    exists: bool = False
+    content_md: str = ""
+    md_path: str | None = None
+    updated_at: str | None = None
+
+
+class DataRefreshRequest(BaseModel):
+    source_id: str = Field(..., min_length=1, max_length=64)
+    category_id: str = Field(..., min_length=1, max_length=64)
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")

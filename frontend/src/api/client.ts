@@ -1,5 +1,7 @@
 import type {
   AuthStatus,
+  DataConfigResponse,
+  DataContentResponse,
   DatesResponse,
   NewsDetail,
   NewsItem,
@@ -66,6 +68,22 @@ export const api = {
         use_ai: useAi,
         force,
         ...(planetSlug ? { planet_slug: planetSlug } : {}),
+      }),
+    }),
+
+  getDataConfig: () => request<DataConfigResponse>("/api/data/config"),
+  getDataContent: (source: string, category: string, date?: string) => {
+    const params = new URLSearchParams({ source, category });
+    if (date) params.set("date", date);
+    return request<DataContentResponse>(`/api/data/content?${params.toString()}`);
+  },
+  refreshDataContent: (sourceId: string, categoryId: string, date?: string) =>
+    request<DataContentResponse>("/api/data/refresh", {
+      method: "POST",
+      body: JSON.stringify({
+        source_id: sourceId,
+        category_id: categoryId,
+        ...(date ? { date } : {}),
       }),
     }),
 };

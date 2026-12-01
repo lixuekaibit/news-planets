@@ -97,11 +97,234 @@ def save_markdown_archive(item: NewsItem, markdown_text: str) -> str:
     return str(file_path)
 
 
+def is_google_news_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host != "news.google.com":
+        return False
+    return "/articles/" in parsed.path or "/rss/articles/" in parsed.path
+
+
+def _find_garturlres_url(node: object) -> str | None:
+    if isinstance(node, list):
+        if len(node) >= 2 and node[0] == "garturlres" and isinstance(node[1], str):
+            return node[1]
+        for child in node:
+            found = _find_garturlres_url(child)
+            if found:
+                return found
+    elif isinstance(node, str) and "garturlres" in node:
+        stripped = node.strip()
+        if stripped.startswith("[") or stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                return _find_garturlres_url(parsed)
+            except Exception:
+                return None
+    return None
+
+
+def _extract_google_news_target_url(raw_body: str) -> str | None:
+    # Prefer structured JSON parsing of the batchexecute response (`garturlres`)
+    for line in raw_body.splitlines():
+        candidate_line = line.strip()
+        if not candidate_line or candidate_line.startswith(")]}'") or candidate_line.isdigit():
+            continue
+        if candidate_line.startswith("[") or candidate_line.startswith("{"):
+            try:
+                parsed = json.loads(candidate_line)
+                found = _find_garturlres_url(parsed)
+                if found and is_safe_http_url(found):
+                    host = (urlparse(found).hostname or "").lower()
+                    if host != "news.google.com":
+                        return found
+            except Exception:
+                continue
+
+    # Fallback: regex scan for http(s) URLs in response text
+    for match in re.findall(r'https?://[^"\\]+', raw_body):
+        if is_safe_http_url(match):
+            host = (urlparse(match).hostname or "").lower()
+            if host != "news.google.com":
+                return match
+    return None
+
+
+async def resolve_google_news_url(url: str) -> str | None:
+    try:
+        parsed = urlparse(url)
+        match = re.search(r"/(?:rss/)?articles/([^/?#]+)", parsed.path)
+        if not match:
+            logger.debug("Could not extract article_id from Google News URL: %s", url)
+            return None
+        article_id = match.group(1)
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            follow_redirects=True,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            },
+        ) as client:
+            page_url = f"https://news.google.com/articles/{article_id}"
+            page_resp = await client.get(page_url)
+            page_resp.raise_for_status()
+
+            sg_match = re.search(r'data-n-a-sg=["\']([^"\']+)["\']', page_resp.text)
+            ts_match = re.search(r'data-n-a-ts=["\'](\d+)["\']', page_resp.text)
+            if not sg_match or not ts_match:
+                logger.info("Missing Google News batchexecute tokens for %s", url)
+                return None
+
+            sg = sg_match.group(1)
+            ts = ts_match.group(1)
+            payload = [
+                [
+                    "Fbv4je",
+                    json.dumps(
+                        [
+                            "garturlreq",
+                            [
+                                [
+                                    "X",
+                                    "X",
+                                    ["X", "X"],
+                                    None,
+                                    None,
+                                    1,
+                                    1,
+                                    "US:en",
+                                    None,
+                                    1,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    0,
+                                    1,
+                                ],
+                                "X",
+                                "X",
+                                1,
+                                [1, 1, 1],
+                                1,
+                                1,
+                                None,
+                                0,
+                                0,
+                                None,
+                                0,
+                            ],
+                            article_id,
+                            int(ts),
+                            sg,
+                        ]
+                    ),
+                    None,
+                    "generic",
+                ]
+            ]
+
+            batch_resp = await client.post(
+                "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+                data={"f.req": json.dumps([payload])},
+                headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+            )
+            batch_resp.raise_for_status()
+            target_url = _extract_google_news_target_url(batch_resp.text)
+            if not target_url:
+                logger.info("Failed to decode Google News target URL for %s", url)
+                return None
+            return target_url
+    except Exception as exc:
+        logger.info("Could not resolve Google News URL %s: %s", url, exc)
+        return None
+
+
+def extract_espn_article_id(url: str) -> str | None:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host != "espn.com" and not host.endswith(".espn.com"):
+        return None
+    match = re.search(r"/id/(\d+)", parsed.path)
+    return match.group(1) if match else None
+
+
+async def fetch_espn_article_text(article_id: str) -> str:
+    if not article_id or not article_id.isdigit():
+        return ""
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            headers={"User-Agent": USER_AGENT},
+        ) as client:
+            resp = await client.get(f"https://now.core.api.espn.com/v1/sports/news/{article_id}")
+            resp.raise_for_status()
+            payload = resp.json()
+
+        headlines = payload.get("headlines") if isinstance(payload, dict) else None
+        if not isinstance(headlines, list) or not headlines or not isinstance(headlines[0], dict):
+            return ""
+
+        item = headlines[0]
+        parts: list[str] = []
+        headline = str(item.get("headline") or "").strip()
+        description = str(item.get("description") or "").strip()
+        if headline:
+            parts.append(headline)
+        if description and description != headline:
+            parts.append(description)
+
+        story_html = str(item.get("story") or "").strip()
+        if story_html:
+            soup = BeautifulSoup(story_html, "html.parser")
+            for tag in soup(["script", "style", "noscript"]):
+                tag.decompose()
+            paragraphs = [
+                re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+                for el in soup.find_all(["p", "h1", "h2", "h3", "li"])
+            ]
+            paragraphs = [p for p in paragraphs if p]
+            if not paragraphs:
+                plain = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip()
+                if plain:
+                    paragraphs = [plain]
+            parts.extend(paragraphs)
+
+        full_text = "\n\n".join(parts).strip()
+        return full_text[:10000]
+    except Exception as exc:
+        logger.info("Could not fetch ESPN article %s: %s", article_id, exc)
+        return ""
+
+
 async def fetch_article_full_text(url: str, source_name: str = "") -> str:
     if not is_safe_http_url(url):
         return ""
+
+    effective_url = url
+    if is_google_news_url(effective_url):
+        resolved_url = await resolve_google_news_url(effective_url)
+        if not resolved_url or not is_safe_http_url(resolved_url):
+            return ""
+        effective_url = resolved_url
+
+    espn_id = extract_espn_article_id(effective_url)
+    if espn_id:
+        espn_text = await fetch_espn_article_text(espn_id)
+        if espn_text:
+            return espn_text
+
     try:
-        cookies = load_httpx_cookies(url, source_name)
+        cookies = load_httpx_cookies(effective_url, source_name)
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(14.0, connect=6.0),
             follow_redirects=True,
@@ -111,7 +334,7 @@ async def fetch_article_full_text(url: str, source_name: str = "") -> str:
                 "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             },
         ) as client:
-            resp = await client.get(url)
+            resp = await client.get(effective_url)
             resp.raise_for_status()
             content_type = resp.headers.get("content-type", "").lower()
             if "text/html" not in content_type and "xml" not in content_type:
@@ -134,7 +357,7 @@ async def fetch_article_full_text(url: str, source_name: str = "") -> str:
             full_text = "\n\n".join(paragraphs)
             return full_text[:10000]
     except Exception as exc:
-        logger.info("Could not fetch full article HTML for %s: %s", url, exc)
+        logger.info("Could not fetch full article HTML for %s: %s", effective_url, exc)
         return ""
 
 

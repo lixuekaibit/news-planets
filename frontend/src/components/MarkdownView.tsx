@@ -232,6 +232,53 @@ function isSafeMediaSrc(src: string): boolean {
   );
 }
 
+type TableAlign = "left" | "center" | "right";
+
+const ESCAPED_PIPE_TOKEN = "\u0000PIPE\u0000";
+
+function splitTableRow(line: string): string[] {
+  const safe = line.trim().replace(/\\\|/g, ESCAPED_PIPE_TOKEN);
+  const stripped = safe.replace(/^\|/, "").replace(/\|$/, "");
+  return stripped
+    .split("|")
+    .map((cell) => cell.replaceAll(ESCAPED_PIPE_TOKEN, "|").trim());
+}
+
+function parseTableSeparator(line: string): TableAlign[] | null {
+  if (!line.includes("|")) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+
+  const alignments: TableAlign[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) {
+      return null;
+    }
+    if (cell.startsWith(":") && cell.endsWith(":")) {
+      alignments.push("center");
+    } else if (cell.endsWith(":")) {
+      alignments.push("right");
+    } else {
+      alignments.push("left");
+    }
+  }
+  return alignments;
+}
+
+function isTableStart(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length) return false;
+  const headerLine = lines[index].trim();
+  const sepLine = lines[index + 1].trim();
+  if (!headerLine.includes("|")) return false;
+  return parseTableSeparator(sepLine) !== null;
+}
+
+function alignClass(align: TableAlign | undefined): string {
+  if (align === "center") return "text-center";
+  if (align === "right") return "text-right";
+  return "text-left";
+}
+
 function renderInline(
   text: string,
   onImageClick: (src: string, alt: string) => void
@@ -468,6 +515,69 @@ export function MarkdownView({ content }: MarkdownViewProps) {
       continue;
     }
 
+    // GFM Table
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(lines[i]);
+      const alignments = parseTableSeparator(lines[i + 1]) || [];
+      i += 2;
+      const rows: string[][] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        lines[i].includes("|") &&
+        !lines[i].trim().startsWith("#") &&
+        !lines[i].trim().startsWith(">") &&
+        !lines[i].trim().startsWith("```")
+      ) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+
+      elements.push(
+        <div
+          key={key++}
+          className="my-3.5 overflow-x-auto rounded-2xl border border-white/12 bg-black/25"
+        >
+          <table className="w-full border-collapse text-xs sm:text-[13px]">
+            <thead>
+              <tr className="border-b border-white/12 bg-white/[0.08] text-[#a6eef7]">
+                {headers.map((header, colIdx) => (
+                  <th
+                    key={colIdx}
+                    className={`px-3.5 py-2.5 font-semibold whitespace-nowrap ${alignClass(
+                      alignments[colIdx]
+                    )}`}
+                  >
+                    {renderInline(header, openPreview)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIdx) => (
+                <tr
+                  key={rowIdx}
+                  className="border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.06] transition-colors"
+                >
+                  {headers.map((_, colIdx) => (
+                    <td
+                      key={colIdx}
+                      className={`px-3.5 py-2 text-slate-200/90 ${alignClass(
+                        alignments[colIdx]
+                      )}`}
+                    >
+                      {renderInline(row[colIdx] ?? "", openPreview)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
     // Regular paragraph
     const paraLines: string[] = [trimmed];
     i++;
@@ -480,7 +590,8 @@ export function MarkdownView({ content }: MarkdownViewProps) {
       !/^[-*+]\s+/.test(lines[i].trim()) &&
       !/^\d+\.\s+/.test(lines[i].trim()) &&
       !/^!\[[^\]]*\]\([^)\s]+\)$/.test(lines[i].trim()) &&
-      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim())
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+      !isTableStart(lines, i)
     ) {
       paraLines.push(lines[i].trim());
       i++;

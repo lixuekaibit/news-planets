@@ -80,7 +80,7 @@ function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
   return FALLBACK_SKINS[index % FALLBACK_SKINS.length];
 }
 
-const PLANET_ASSET_VERSION = '4';
+const PLANET_ASSET_VERSION = '5';
 
 interface PlanetSceneAssets {
   idleClip: string;
@@ -96,43 +96,42 @@ const PLANET_SCENE_ASSETS: Partial<Record<VideoKey, PlanetSceneAssets>> = {
     zoomClip: `/planets/earth_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
     zoomEndFrame: `/planets/earth_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
   },
-  // Future full-screen two-stage scene video slots:
-  // venus: {
-  //   idleClip: `/planets/venus_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/venus_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/venus_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/venus_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
-  // mars: {
-  //   idleClip: `/planets/mars_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/mars_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/mars_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/mars_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
-  // neptune: {
-  //   idleClip: `/planets/neptune_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/neptune_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/neptune_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/neptune_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
-  // jupiter: {
-  //   idleClip: `/planets/jupiter_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/jupiter_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/jupiter_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/jupiter_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
-  // uranus: {
-  //   idleClip: `/planets/uranus_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/uranus_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/uranus_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/uranus_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
-  // mercury: {
-  //   idleClip: `/planets/mercury_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   idlePoster: `/planets/mercury_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
-  //   zoomClip: `/planets/mercury_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
-  //   zoomEndFrame: `/planets/mercury_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
-  // },
+  venus: {
+    idleClip: `/planets/venus_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/venus_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/venus_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/venus_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  mars: {
+    idleClip: `/planets/mars_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/mars_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/mars_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/mars_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  neptune: {
+    idleClip: `/planets/neptune_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/neptune_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/neptune_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/neptune_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  jupiter: {
+    idleClip: `/planets/jupiter_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/jupiter_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/jupiter_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/jupiter_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  uranus: {
+    idleClip: `/planets/saturn_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/saturn_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/saturn_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/saturn_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  mercury: {
+    idleClip: `/planets/mercury_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/mercury_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/mercury_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/mercury_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
 };
 
 const PLANET_ASSETS: Record<
@@ -205,6 +204,7 @@ export default function App() {
   const sceneIdleVideoRef = useRef<HTMLVideoElement | null>(null);
   const sceneZoomVideoRef = useRef<HTMLVideoElement | null>(null);
   const zoomTimeoutRef = useRef<number | null>(null);
+  const warmedImagesRef = useRef<Set<string>>(new Set());
   const navRowRef = useRef<HTMLDivElement>(null);
   const burgerRef = useRef<HTMLButtonElement>(null);
 
@@ -240,7 +240,15 @@ export default function App() {
   }, [clearZoomTimeout]);
 
   const warmVideo = useCallback((key: VideoKey) => {
-    if (PLANET_SCENE_ASSETS[key]) return;
+    const scene = PLANET_SCENE_ASSETS[key];
+    if (scene) {
+      if (!warmedImagesRef.current.has(scene.idlePoster)) {
+        warmedImagesRef.current.add(scene.idlePoster);
+        const img = new Image();
+        img.src = scene.idlePoster;
+      }
+      return;
+    }
     const el = videoRefs.current[key];
     if (!el) return;
     if (!el.getAttribute("src")) {

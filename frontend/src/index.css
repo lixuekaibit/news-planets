@@ -78,6 +78,7 @@
   pointer-events: none;
   will-change: transform;
   animation: sky-drift 48s ease-in-out infinite alternate;
+  transition: opacity 0.45s ease;
 }
 
 @keyframes sky-drift {
@@ -104,6 +105,7 @@
     radial-gradient(50% 45% at 52% 78%, rgba(79, 70, 229, 0.2) 0%, transparent 72%);
   will-change: transform, opacity;
   animation: sky-nebula-pulse 22s ease-in-out infinite alternate;
+  transition: opacity 0.45s ease;
 }
 
 @keyframes sky-nebula-pulse {
@@ -124,6 +126,7 @@
   height: 100%;
   display: block;
   pointer-events: none;
+  transition: opacity 0.45s ease;
 }
 
 .planet-orb-layer {
@@ -133,7 +136,9 @@
   width: min(82vmin, 880px);
   height: min(82vmin, 880px);
   transform: translate(-50%, -50%) scale(1);
-  transition: transform 0.72s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    transform 0.72s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.45s ease;
   pointer-events: none;
   -webkit-mask-image: radial-gradient(
     circle at 50% 50%,
@@ -168,6 +173,72 @@
   opacity: 1;
 }
 
+/* Full-screen two-stage scene video layer */
+.sky.has-scene-video .sky-backdrop,
+.sky.has-scene-video .sky-stars-canvas,
+.sky.has-scene-video .planet-orb-layer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sky.has-scene-video .sky-nebula {
+  opacity: 0;
+  animation: none;
+  pointer-events: none;
+}
+
+.sky-scene-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.sky .sky-scene-video,
+.sky .sky-scene-endframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  pointer-events: none;
+  display: block;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+
+.sky .sky-scene-idle {
+  z-index: 1;
+}
+
+.sky .sky-scene-idle.is-active,
+.sky.is-zooming .sky-scene-idle {
+  opacity: 1;
+}
+
+.sky .sky-scene-zoom {
+  z-index: 2;
+  transition: opacity 0.22s ease;
+}
+
+.sky .sky-scene-zoom.is-active {
+  opacity: 1;
+}
+
+.sky .sky-scene-endframe {
+  z-index: 3;
+  transition: opacity 0.25s ease;
+}
+
+.sky .sky-scene-endframe.is-active {
+  opacity: 1;
+  transition: none;
+}
+
 @media (max-width: 760px) {
   .planet-orb-layer {
     width: min(92vw, 520px);
@@ -181,6 +252,15 @@
 @media (prefers-reduced-motion: reduce) {
   .sky video {
     display: none;
+  }
+
+  .sky .sky-scene-idle {
+    display: block;
+    transition: none;
+  }
+
+  .sky .sky-scene-endframe {
+    transition: none;
   }
 
   .sky-backdrop,

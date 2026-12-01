@@ -80,7 +80,60 @@ function getPlanetSkin(planet: Planet | null, index: number): PlanetVisualSkin {
   return FALLBACK_SKINS[index % FALLBACK_SKINS.length];
 }
 
-const PLANET_ASSET_VERSION = '2';
+const PLANET_ASSET_VERSION = '3';
+
+interface PlanetSceneAssets {
+  idleClip: string;
+  idlePoster: string;
+  zoomClip: string;
+  zoomEndFrame: string;
+}
+
+const PLANET_SCENE_ASSETS: Partial<Record<VideoKey, PlanetSceneAssets>> = {
+  earth: {
+    idleClip: `/planets/earth_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+    idlePoster: `/planets/earth_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+    zoomClip: `/planets/earth_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+    zoomEndFrame: `/planets/earth_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  },
+  // Future full-screen two-stage scene video slots:
+  // venus: {
+  //   idleClip: `/planets/venus_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/venus_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/venus_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/venus_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+  // mars: {
+  //   idleClip: `/planets/mars_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/mars_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/mars_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/mars_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+  // neptune: {
+  //   idleClip: `/planets/neptune_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/neptune_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/neptune_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/neptune_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+  // jupiter: {
+  //   idleClip: `/planets/jupiter_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/jupiter_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/jupiter_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/jupiter_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+  // uranus: {
+  //   idleClip: `/planets/uranus_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/uranus_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/uranus_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/uranus_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+  // mercury: {
+  //   idleClip: `/planets/mercury_scene_idle.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   idlePoster: `/planets/mercury_scene_idle_poster.jpg?v=${PLANET_ASSET_VERSION}`,
+  //   zoomClip: `/planets/mercury_scene_zoom.mp4?v=${PLANET_ASSET_VERSION}`,
+  //   zoomEndFrame: `/planets/mercury_scene_zoom_end.jpg?v=${PLANET_ASSET_VERSION}`,
+  // },
+};
 
 const PLANET_ASSETS: Record<
   VideoKey,
@@ -129,7 +182,9 @@ export default function App() {
   const [activeDate, setActiveDate] = useState<string>("");
   const [planets, setPlanets] = useState<Planet[]>([]);
   const [activeIndex, setActiveIndex] = useState<number>(0);
-  const [feedOpen, setFeedOpen] = useState(false);
+  const [feedStage, setFeedStage] = useState<"idle" | "zooming" | "open">("idle");
+  const feedOpen = feedStage === "open";
+  const isZooming = feedStage === "zooming";
   const [planetNews, setPlanetNews] = useState<NewsItem[]>([]);
   const [loadingNews, setLoadingNews] = useState(false);
   const [status, setStatus] = useState<SystemStatus | null>(null);
@@ -147,6 +202,9 @@ export default function App() {
     uranus: null,
     mercury: null,
   });
+  const sceneIdleVideoRef = useRef<HTMLVideoElement | null>(null);
+  const sceneZoomVideoRef = useRef<HTMLVideoElement | null>(null);
+  const zoomTimeoutRef = useRef<number | null>(null);
   const navRowRef = useRef<HTMLDivElement>(null);
   const burgerRef = useRef<HTMLButtonElement>(null);
 
@@ -163,13 +221,26 @@ export default function App() {
   const activeVideoKey: VideoKey = activeSkin.videoKey;
   const leftVideoKey: VideoKey = leftSkin.videoKey;
   const rightVideoKey: VideoKey = rightSkin.videoKey;
+  const activeScene = PLANET_SCENE_ASSETS[activeVideoKey] ?? null;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((prev) => (prev === msg ? "" : prev)), 4000);
   }, []);
 
+  const clearZoomTimeout = useCallback(() => {
+    if (zoomTimeoutRef.current !== null) {
+      window.clearTimeout(zoomTimeoutRef.current);
+      zoomTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearZoomTimeout();
+  }, [clearZoomTimeout]);
+
   const warmVideo = useCallback((key: VideoKey) => {
+    if (PLANET_SCENE_ASSETS[key]) return;
     const el = videoRefs.current[key];
     if (!el) return;
     if (!el.getAttribute("src")) {
@@ -181,6 +252,68 @@ export default function App() {
       }
     }
   }, []);
+
+  const warmSceneZoomVideo = useCallback(() => {
+    if (!activeScene) return;
+    const el = sceneZoomVideoRef.current;
+    if (!el) return;
+    if (!el.getAttribute("src")) {
+      el.preload = "auto";
+      el.src = activeScene.zoomClip;
+      el.load();
+    }
+  }, [activeScene]);
+
+  const openFeed = useCallback(() => {
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+    if (activeScene && !prefersReducedMotion) {
+      if (feedStage !== "idle") return;
+      const zoomEl = sceneZoomVideoRef.current;
+      if (!zoomEl) {
+        setFeedStage("open");
+        return;
+      }
+
+      clearZoomTimeout();
+      setFeedStage("zooming");
+
+      if (zoomEl.getAttribute("src") !== activeScene.zoomClip) {
+        zoomEl.src = activeScene.zoomClip;
+      }
+      try {
+        zoomEl.currentTime = 0;
+      } catch {
+        // Ignore if metadata is not loaded yet
+      }
+
+      zoomTimeoutRef.current = window.setTimeout(() => {
+        zoomTimeoutRef.current = null;
+        zoomEl.pause();
+        setFeedStage((stage) => (stage === "zooming" ? "open" : stage));
+      }, 6500);
+
+      const playPromise = zoomEl.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {
+          clearZoomTimeout();
+          setFeedStage((stage) => (stage === "zooming" ? "open" : stage));
+        });
+      }
+    } else {
+      setFeedStage("open");
+    }
+  }, [activeScene, clearZoomTimeout, feedStage]);
+
+  const closeFeed = useCallback(() => {
+    clearZoomTimeout();
+    if (sceneZoomVideoRef.current) {
+      sceneZoomVideoRef.current.pause();
+    }
+    setFeedStage("idle");
+  }, [clearZoomTimeout]);
 
   // Entrance animation driver: runs once, then deletes both .anim and .play
   useEffect(() => {
@@ -218,10 +351,11 @@ export default function App() {
     };
   }, []);
 
-  // Idle-warm remaining planet videos after first paint
+  // Idle-warm remaining planet videos and active scene zoom video after first paint
   useEffect(() => {
     if (!auth || (auth.auth_required && !auth.authenticated)) return;
     const warmAll = () => {
+      warmSceneZoomVideo();
       for (const key of VIDEO_ORDER) {
         if (key !== "earth") {
           warmVideo(key);
@@ -238,14 +372,14 @@ export default function App() {
     }
     const tid = window.setTimeout(warmAll, 2500);
     return () => window.clearTimeout(tid);
-  }, [auth, warmVideo]);
+  }, [auth, warmSceneZoomVideo, warmVideo]);
 
-  // Sync active video play/pause when activeVideoKey changes
+  // Sync active legacy video play/pause when activeVideoKey or activeScene changes
   useEffect(() => {
     for (const key of VIDEO_ORDER) {
       const el = videoRefs.current[key];
       if (!el) continue;
-      if (key === activeVideoKey) {
+      if (!activeScene && key === activeVideoKey) {
         if (!el.getAttribute("src") && el.dataset.src) {
           el.src = el.dataset.src;
         }
@@ -254,7 +388,60 @@ export default function App() {
         el.pause();
       }
     }
-  }, [activeVideoKey, auth]);
+  }, [activeVideoKey, activeScene, auth]);
+
+  // Sync scene idle video play/pause with feedStage
+  useEffect(() => {
+    if (!activeScene) return;
+    const idleEl = sceneIdleVideoRef.current;
+    if (!idleEl) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (feedStage === "idle" && !prefersReducedMotion && !document.hidden) {
+      idleEl.play().catch(() => {});
+    } else {
+      idleEl.pause();
+    }
+  }, [activeScene, feedStage, auth]);
+
+  // Pause active scene videos when tab is hidden and resume idle video when visible
+  useEffect(() => {
+    if (!activeScene) return;
+    const onVisibilityChange = () => {
+      const idleEl = sceneIdleVideoRef.current;
+      const zoomEl = sceneZoomVideoRef.current;
+      if (document.hidden) {
+        idleEl?.pause();
+        zoomEl?.pause();
+      } else if (feedStage === "idle") {
+        const prefersReducedMotion = window.matchMedia?.(
+          "(prefers-reduced-motion: reduce)"
+        ).matches;
+        if (!prefersReducedMotion) {
+          idleEl?.play().catch(() => {});
+        }
+      } else if (feedStage === "zooming") {
+        zoomEl?.play().catch(() => {
+          clearZoomTimeout();
+          setFeedStage((stage) => (stage === "zooming" ? "open" : stage));
+        });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [activeScene, feedStage, clearZoomTimeout]);
+
+  // Close zooming transition if user switches planets mid-zoom
+  const prevVideoKeyRef = useRef<VideoKey>(activeVideoKey);
+  useEffect(() => {
+    if (prevVideoKeyRef.current !== activeVideoKey) {
+      prevVideoKeyRef.current = activeVideoKey;
+      if (feedStage === "zooming") {
+        closeFeed();
+      }
+    }
+  }, [activeVideoKey, feedStage, closeFeed]);
 
   // Burger menu outside click & Escape handling
   useEffect(() => {
@@ -343,19 +530,19 @@ export default function App() {
         if (e.key === "Escape") setSearchOpen(false);
         return;
       }
-      if (e.key === "Escape" && feedOpen) {
-        setFeedOpen(false);
-      } else if (!feedOpen && e.key === "ArrowLeft") {
+      if (e.key === "Escape" && (feedOpen || isZooming)) {
+        closeFeed();
+      } else if (feedStage === "idle" && e.key === "ArrowLeft") {
         goPrev();
-      } else if (!feedOpen && e.key === "ArrowRight") {
+      } else if (feedStage === "idle" && e.key === "ArrowRight") {
         goNext();
-      } else if (!feedOpen && e.key === "ArrowDown") {
-        setFeedOpen(true);
+      } else if (feedStage === "idle" && e.key === "ArrowDown") {
+        openFeed();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [searchOpen, feedOpen, goPrev, goNext]);
+  }, [searchOpen, feedOpen, isZooming, feedStage, goPrev, goNext, openFeed, closeFeed]);
 
   // Poll status while a background fetch is running
   useEffect(() => {
@@ -417,7 +604,7 @@ export default function App() {
   const handleLogout = async () => {
     setMenuOpen(false);
     await api.logout();
-    setFeedOpen(false);
+    closeFeed();
     await loadAuth();
   };
 
@@ -435,14 +622,22 @@ export default function App() {
 
   const isBusy = refreshing || Boolean(status?.is_running);
   const showLogout = auth.auth_required && auth.auth_mode !== "cloudflare_access";
+  const skyClassName = [
+    "sky",
+    feedOpen ? "is-feed-open" : "",
+    isZooming ? "is-zooming" : "",
+    activeScene ? "has-scene-video" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="stage">
       {/* Full-viewport space backdrop with centered looping planet orb */}
       <div
-        className={feedOpen ? "sky is-feed-open" : "sky"}
+        className={skyClassName}
         onClick={() => {
-          if (feedOpen) setFeedOpen(false);
+          if (feedOpen) closeFeed();
         }}
         style={{
           filter: activeSkin.filter,
@@ -454,6 +649,7 @@ export default function App() {
         <div className="planet-orb-layer">
           {VIDEO_ORDER.map((key) => {
             const isEarth = key === "earth";
+            const hasScene = Boolean(PLANET_SCENE_ASSETS[key]);
             return (
               <video
                 key={key}
@@ -462,19 +658,68 @@ export default function App() {
                 }}
                 data-planet={key}
                 className={activeVideoKey === key ? "is-active" : ""}
-                autoPlay={isEarth}
+                autoPlay={isEarth && !hasScene}
                 muted
                 loop
                 playsInline
-                preload={isEarth ? "auto" : "none"}
-                src={isEarth ? PLANET_ASSETS.earth.clip : undefined}
-                data-src={isEarth ? undefined : PLANET_ASSETS[key].clip}
+                preload={isEarth && !hasScene ? "auto" : "none"}
+                src={isEarth && !hasScene ? PLANET_ASSETS.earth.clip : undefined}
+                data-src={isEarth && !hasScene ? undefined : PLANET_ASSETS[key].clip}
                 poster={PLANET_ASSETS[key].still}
                 aria-hidden="true"
               />
             );
           })}
         </div>
+        {activeScene && (
+          <div className="sky-scene-layer" aria-hidden="true">
+            <video
+              key={`${activeVideoKey}-idle`}
+              ref={sceneIdleVideoRef}
+              className={`sky-scene-video sky-scene-idle${
+                feedStage === "idle" ? " is-active" : ""
+              }`}
+              src={activeScene.idleClip}
+              poster={activeScene.idlePoster}
+              autoPlay={
+                !(
+                  typeof window !== "undefined" &&
+                  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+                )
+              }
+              muted
+              loop
+              playsInline
+              preload="auto"
+              aria-hidden="true"
+            />
+            <video
+              key={`${activeVideoKey}-zoom`}
+              ref={sceneZoomVideoRef}
+              className={`sky-scene-video sky-scene-zoom${isZooming ? " is-active" : ""}`}
+              data-src={activeScene.zoomClip}
+              muted
+              playsInline
+              preload="auto"
+              onEnded={() => {
+                clearZoomTimeout();
+                sceneZoomVideoRef.current?.pause();
+                setFeedStage((stage) => (stage === "zooming" ? "open" : stage));
+              }}
+              onError={() => {
+                clearZoomTimeout();
+                setFeedStage((stage) => (stage === "zooming" ? "open" : stage));
+              }}
+              aria-hidden="true"
+            />
+            <img
+              className={`sky-scene-endframe${feedOpen ? " is-active" : ""}`}
+              src={activeScene.zoomEndFrame}
+              alt=""
+              aria-hidden="true"
+            />
+          </div>
+        )}
       </div>
 
       {/* Main Hero UI */}
@@ -486,7 +731,7 @@ export default function App() {
               href="#top"
               onClick={(e) => {
                 e.preventDefault();
-                setFeedOpen(false);
+                closeFeed();
                 setMenuOpen(false);
               }}
             >
@@ -496,9 +741,9 @@ export default function App() {
             <nav className="links" id="site-nav">
               <button
                 type="button"
-                aria-current={!feedOpen ? "page" : undefined}
+                aria-current={feedStage === "idle" ? "page" : undefined}
                 onClick={() => {
-                  setFeedOpen(false);
+                  closeFeed();
                   setMenuOpen(false);
                 }}
               >
@@ -565,7 +810,7 @@ export default function App() {
           </div>
         </header>
 
-        {!feedOpen && (
+        {feedStage === "idle" && (
           <div className="copy">
             <div className="col eyebrow">
               <span className="ent-mask">
@@ -653,7 +898,9 @@ export default function App() {
               <button
                 type="button"
                 className="cta-btn"
-                onClick={() => setFeedOpen(true)}
+                onMouseEnter={warmSceneZoomVideo}
+                onFocus={warmSceneZoomVideo}
+                onClick={openFeed}
               >
                 {activePlanet?.slug === "data" ? "探索数据看板" : "探索今日热点"}
               </button>
@@ -686,7 +933,7 @@ export default function App() {
           open={feedOpen}
           activePlanet={activePlanet}
           activeDate={activeDate}
-          onClose={() => setFeedOpen(false)}
+          onClose={closeFeed}
           onToast={showToast}
         />
       ) : (
@@ -697,7 +944,7 @@ export default function App() {
           loading={loadingNews}
           refreshing={isBusy}
           activeDate={activeDate}
-          onClose={() => setFeedOpen(false)}
+          onClose={closeFeed}
           onRefresh={() => handleRefresh(activePlanet?.slug)}
         />
       )}

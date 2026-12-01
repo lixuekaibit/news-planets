@@ -30,6 +30,7 @@ from app.security import AdminDep, ViewerDep
 from app.services.article_summarizer import (
     build_media_url,
     generate_detailed_markdown,
+    is_anti_bot_verification_page,
     rewrite_markdown_media_urls,
 )
 from app.services.data_board import (
@@ -248,7 +249,12 @@ async def get_news_detail(
 
     from pathlib import Path
 
-    has_cached = bool(item.detail_md and item.md_path and Path(item.md_path).is_file())
+    has_cached = bool(
+        item.detail_md
+        and item.md_path
+        and Path(item.md_path).is_file()
+        and not is_anti_bot_verification_page(item.detail_md or "")
+    )
     if has_cached and not regenerate:
         cached_video_url = (
             build_media_url(item.video_path)
@@ -277,11 +283,12 @@ async def get_news_detail(
         )
 
     detail_md, md_path, ai_generated, video_path = await generate_detailed_markdown(item, planet)
-    item.detail_md = detail_md
-    item.md_path = md_path
-    item.video_path = video_path
-    db.commit()
-    db.refresh(item)
+    if md_path:
+        item.detail_md = detail_md
+        item.md_path = md_path
+        item.video_path = video_path
+        db.commit()
+        db.refresh(item)
 
     video_url = (
         build_media_url(video_path)
@@ -301,7 +308,7 @@ async def get_news_detail(
         hot_score=item.hot_score,
         tags=[str(t) for t in tags],
         detail_md=rewrite_markdown_media_urls(detail_md, md_path),
-        md_path=md_path,
+        md_path=md_path or None,
         content_type=item.content_type or "article",
         video_path=video_path,
         video_url=video_url,

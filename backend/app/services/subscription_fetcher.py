@@ -40,6 +40,10 @@ from app.services.x_fetcher import (
     fetch_x_user_timeline,
     is_x_url,
 )
+from app.services.xhs_fetcher import (
+    fetch_xhs_user_timeline,
+    is_xhs_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +260,9 @@ async def fetch_subscription_video(
 
     if is_douyin_url(source.url):
         return await fetch_douyin_user_timeline(source, planet_slug, planet_name)
+
+    if is_xhs_url(source.url):
+        return await fetch_xhs_user_timeline(source, planet_slug, planet_name)
 
     ytdlp_exe = shutil.which(settings.ytdlp_bin)
     if not ytdlp_exe:
@@ -540,6 +547,9 @@ async def fetch_subscription_auto(
 
     if is_douyin_url(source.url):
         return await fetch_douyin_user_timeline(source, planet_slug, planet_name)
+
+    if is_xhs_url(source.url):
+        return await fetch_xhs_user_timeline(source, planet_slug, planet_name)
 
     if is_wechat_album_url(source.url):
         return await fetch_wechat_album(client, source, planet_slug, planet_name)

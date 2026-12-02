@@ -14,6 +14,7 @@ _PLATFORM_LABELS: dict[str, str] = {
     "douyin": "抖音",
     "x": "X",
     "instagram": "Instagram",
+    "xhs": "小红书",
     "bilibili": "B站",
     "wechat": "微信",
     "youtube": "YouTube",

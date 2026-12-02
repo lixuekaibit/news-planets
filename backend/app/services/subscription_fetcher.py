@@ -26,6 +26,10 @@ from app.services.fetcher import (
     compute_url_hash,
     normalize_url,
 )
+from app.services.instagram_fetcher import (
+    fetch_instagram_user_timeline,
+    is_instagram_url,
+)
 from app.services.source_loader import is_safe_http_url
 from app.services.x_fetcher import (
     extract_x_screen_name,
@@ -523,6 +527,9 @@ async def fetch_subscription_auto(
             except Exception as exc:
                 logger.debug("X RSS bridge fallback failed for %s: %s", rss_url, exc)
         return []
+
+    if is_instagram_url(source.url):
+        return await fetch_instagram_user_timeline(source, planet_slug, planet_name)
 
     if is_wechat_album_url(source.url):
         return await fetch_wechat_album(client, source, planet_slug, planet_name)

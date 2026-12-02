@@ -78,12 +78,23 @@ export interface FetchRun {
   finished_at: string | null;
 }
 
+export interface CookieAlert {
+  platform: string;
+  platform_label: string;
+  reason: string;
+  message: string;
+  cookie_path: string;
+  source_name: string;
+  updated_at: string;
+}
+
 export interface SystemStatus {
   is_running: boolean;
   cooldown_remaining_seconds: number;
   ai_enabled: boolean;
   schedule: string;
   latest_run: FetchRun | null;
+  cookie_alerts?: CookieAlert[];
 }
 
 export interface DatesResponse {

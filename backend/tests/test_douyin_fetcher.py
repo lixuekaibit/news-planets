@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+from http.cookiejar import Cookie, MozillaCookieJar
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi.testclient import TestClient
+
+from app.config import settings
+from app.database import init_db
+from app.main import app
+from app.models import NewsSource
+from app.services import cookie_alerts, subscription_fetcher
+from app.services.douyin_fetcher import (
+    extract_douyin_sec_uid,
+    is_douyin_url,
+    netscape_jar_to_playwright_cookies,
+    parse_douyin_aweme_list,
+)
+
+
+def _make_source(
+    url: str = "https://www.douyin.com/user/MS4wLjABAAAA_test_uid",
+    source_type: str = "subscription_video",
+    max_items: int = 10,
+) -> NewsSource:
+    return NewsSource(
+        id=1,
+        planet_id=6,
+        name="浙大猫学长",
+        url=url,
+        source_type=source_type,
+        max_items=max_items,
+        enabled=True,
+    )
+
+
+def test_is_douyin_url_and_extract_sec_uid():
+    assert is_douyin_url("https://www.douyin.com/user/MS4wLjABAAAA123") is True
+    assert is_douyin_url("https://v.douyin.com/iRNB2abc/") is True
+    assert is_douyin_url("https://www.iesdouyin.com/share/user/MS4wLjABAAAA_xyz") is True
+    assert is_douyin_url("https://sub.douyin.com/video/123") is True
+    assert is_douyin_url("https://notdouyin.com/user/MS4wLjABAAAA123") is False
+    assert is_douyin_url("https://example.com/") is False
+
+    assert (
+        extract_douyin_sec_uid("https://www.douyin.com/user/MS4wLjABAAAA_gr4GldpYARx-VmGCOQ")
+        == "MS4wLjABAAAA_gr4GldpYARx-VmGCOQ"
+    )
+    assert (
+        extract_douyin_sec_uid("https://www.iesdouyin.com/share/user/MS4wLjABAAAA_xyz123?from=1")
+        == "MS4wLjABAAAA_xyz123"
+    )
+    assert extract_douyin_sec_uid("https://www.douyin.com/video/7400000000") is None
+    assert extract_douyin_sec_uid("https://example.com/user/abc") is None
+
+
+def test_netscape_jar_to_playwright_cookies():
+    assert netscape_jar_to_playwright_cookies(None) == []
+
+    jar = MozillaCookieJar()
+    jar.set_cookie(
+        Cookie(
+            version=0,
+            name="sessionid",
+            value="abc123",
+            port=None,
+            port_specified=False,
+            domain=".douyin.com",
+            domain_specified=True,
+            domain_initial_dot=True,
+            path="/",
+            path_specified=True,
+            secure=True,
+            expires=2147483647,
+            discard=False,
+            comment=None,
+            comment_url=None,
+            rest={},
+        )
+    )
+    jar.set_cookie(
+        Cookie(
+            version=0,
+            name="ttwid",
+            value="xyz",
+            port=None,
+            port_specified=False,
+            domain=".douyin.com",
+            domain_specified=True,
+            domain_initial_dot=True,
+            path="/",
+            path_specified=True,
+            secure=False,
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={},
+        )
+    )
+
+    pw_cookies = netscape_jar_to_playwright_cookies(jar)
+    assert len(pw_cookies) == 2
+    assert pw_cookies[0] == {
+        "name": "sessionid",
+        "value": "abc123",
+        "domain": ".douyin.com",
+        "path": "/",
+        "secure": True,
+        "httpOnly": False,
+        "expires": 2147483647,
+    }
+    assert pw_cookies[1] == {
+        "name": "ttwid",
+        "value": "xyz",
+        "domain": ".douyin.com",
+        "path": "/",
+        "secure": False,
+        "httpOnly": False,
+    }
+
+
+def test_parse_douyin_aweme_list():
+    tz = ZoneInfo(settings.scheduler_timezone)
+    now_local = datetime.now(tz)
+    today_ts = int(now_local.timestamp())
+    yesterday_ts = int((now_local - timedelta(days=1)).timestamp())
+    old_ts = int((now_local - timedelta(days=4)).timestamp())
+    ref_date = now_local.date().isoformat()
+
+    aweme_list = [
+        # Too old -> skipped
+        {
+            "aweme_id": "1000",
+            "desc": "Old post",
+            "create_time": old_ts,
+            "aweme_type": 4,
+        },
+        # Video today
+        {
+            "aweme_id": "2001",
+            "desc": "今日AI大模型实测",
+            "create_time": today_ts,
+            "aweme_type": 4,
+        },
+        # Duplicate of 2001 -> deduplicated
+        {
+            "aweme_id": "2001",
+            "desc": "Duplicate",
+            "create_time": today_ts,
+            "aweme_type": 4,
+        },
+        # Image note via aweme_type == 68
+        {
+            "aweme_id": "2002",
+            "desc": "图文笔记测试",
+            "create_time": yesterday_ts,
+            "aweme_type": 68,
+        },
+        # Image note via images list + empty desc fallback
+        {
+            "aweme_id": "2003",
+            "desc": "",
+            "create_time": today_ts,
+            "images": [{"url_list": ["https://img.example.com/1.jpg"]}],
+        },
+        # Extra video beyond max_items=3
+        {
+            "aweme_id": "2004",
+            "desc": "Fourth item",
+            "create_time": today_ts,
+            "aweme_type": 4,
+        },
+    ]
+
+    items = parse_douyin_aweme_list(
+        aweme_list,
+        _make_source(max_items=3),
+        "subscriptions",
+        "我的订阅",
+        reference_date=ref_date,
+    )
+
+    assert len(items) == 3
+
+    assert items[0].url == "https://www.douyin.com/video/2001"
+    assert items[0].content_type == "video"
+    assert items[0].title == "今日AI大模型实测"
+
+    assert items[1].url == "https://www.douyin.com/note/2002"
+    assert items[1].content_type == "article"
+    assert items[1].title == "图文笔记测试"
+
+    assert items[2].url == "https://www.douyin.com/note/2003"
+    assert items[2].content_type == "article"
+    assert items[2].title == "抖音作品 2003"
+
+
+def test_cookie_alerts_record_list_clear_and_memory_fallback(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+
+    assert cookie_alerts.list_cookie_alerts() == []
+
+    recorded = cookie_alerts.record_cookie_alert(
+        "douyin",
+        "missing_cookie",
+        "未找到抖音 Cookie 文件",
+        cookie_path="backend/data/cookies/douyin.txt",
+        source_name="浙大猫学长",
+    )
+    assert recorded["platform"] == "douyin"
+    assert recorded["platform_label"] == "抖音"
+    assert recorded["reason"] == "missing_cookie"
+    assert recorded["updated_at"]
+
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["source_name"] == "浙大猫学长"
+    assert (tmp_path / "cookie_alerts.json").is_file()
+
+    cookie_alerts.clear_cookie_alert("douyin")
+    assert cookie_alerts.list_cookie_alerts() == []
+
+    # Fallback to in-memory store when cookies_dir is unwritable (e.g., points to a regular file)
+    blocker_file = tmp_path / "not_a_dir"
+    blocker_file.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(settings, "cookies_dir", str(blocker_file))
+
+    cookie_alerts.record_cookie_alert("x", "expired", "X Cookie expired")
+    mem_alerts = cookie_alerts.list_cookie_alerts()
+    assert len(mem_alerts) == 1
+    assert mem_alerts[0]["platform_label"] == "X"
+    cookie_alerts.clear_cookie_alert("x")
+    assert cookie_alerts.list_cookie_alerts() == []
+
+
+def test_api_status_includes_cookie_alerts(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "app_access_token", "test-secret-passcode")
+    monkeypatch.setattr(settings, "admin_api_key", "test-admin-key")
+    monkeypatch.setattr(settings, "trust_cloudflare_access", False)
+    monkeypatch.setattr(settings, "cookie_secure", False)
+
+    init_db()
+    cookie_alerts.record_cookie_alert(
+        "douyin",
+        "verification_required",
+        "抖音 Cookie 已失效",
+        cookie_path="backend/data/cookies/douyin.txt",
+        source_name="浙大猫学长",
+    )
+
+    with TestClient(app) as client:
+        login_res = client.post("/api/auth/login", json={"passcode": "test-secret-passcode"})
+        assert login_res.status_code == 200
+
+        status_res = client.get("/api/status")
+        assert status_res.status_code == 200
+        body = status_res.json()
+        assert "cookie_alerts" in body
+        assert len(body["cookie_alerts"]) == 1
+        assert body["cookie_alerts"][0]["platform"] == "douyin"
+        assert body["cookie_alerts"][0]["platform_label"] == "抖音"
+
+
+def test_subscription_fetcher_routes_douyin_urls(monkeypatch):
+    called: list[str] = []
+
+    async def _fake_fetch_douyin(source: NewsSource, planet_slug: str, planet_name: str):
+        called.append(f"{source.source_type}:{source.url}")
+        return []
+
+    monkeypatch.setattr(subscription_fetcher, "fetch_douyin_user_timeline", _fake_fetch_douyin)
+
+    video_src = _make_source(source_type="subscription_video")
+    auto_src = _make_source(source_type="subscription_auto")
+
+    asyncio.run(
+        subscription_fetcher.fetch_subscription_video(None, video_src, "subscriptions", "我的订阅")
+    )
+    asyncio.run(
+        subscription_fetcher.fetch_subscription_auto(None, auto_src, "subscriptions", "我的订阅")
+    )
+
+    assert called == [
+        "subscription_video:https://www.douyin.com/user/MS4wLjABAAAA_test_uid",
+        "subscription_auto:https://www.douyin.com/user/MS4wLjABAAAA_test_uid",
+    ]

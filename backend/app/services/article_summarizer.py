@@ -24,6 +24,7 @@ from app.services.fetcher import USER_AGENT
 from app.services.instagram_fetcher import fetch_instagram_post_detail, is_instagram_url
 from app.services.source_loader import is_safe_http_url
 from app.services.x_fetcher import fetch_x_tweet_detail, is_x_url
+from app.services.xhs_fetcher import fetch_xhs_note_detail, is_xhs_url
 
 logger = logging.getLogger(__name__)
 
@@ -568,6 +569,44 @@ async def fetch_subscription_article_markdown(
                     ig_blocks.append(f"![Instagram 配图]({url_to_rel[img_url]})")
 
             md = _ensure_source_link_footer("\n\n".join(ig_blocks), item.url)
+            saved_path = save_markdown_archive(item, md)
+            return md, saved_path
+
+        fallback_md = _build_fallback_markdown(item, planet, "")
+        saved_path = save_markdown_archive(item, fallback_md)
+        return fallback_md, saved_path
+
+    if is_xhs_url(item.url):
+        detail = await fetch_xhs_note_detail(item.url, item.source_name)
+        if detail is not None:
+            full_text, image_urls, _ = detail
+            url_to_rel: dict[str, str] = {}
+            if image_urls:
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(18.0, connect=8.0),
+                        follow_redirects=True,
+                        cookies=cookies,
+                        headers={"User-Agent": USER_AGENT},
+                    ) as client:
+                        url_to_rel = await _download_article_images(
+                            client, image_urls, item.url, assets_dir, rel_prefix
+                        )
+                except Exception as exc:
+                    logger.info("Failed to download Xiaohongshu images for %s: %s", item.url, exc)
+
+            xhs_blocks: list[str] = [
+                f"# {item.title_zh or item.original_title}",
+                f"- 来源：{item.source_name}\n- 所属星球：{planet.name}\n- 日期：{item.digest_date}",
+            ]
+            body_text = full_text.strip() or item.raw_excerpt or item.summary_zh
+            if body_text:
+                xhs_blocks.append(body_text)
+            for img_url in image_urls:
+                if img_url in url_to_rel:
+                    xhs_blocks.append(f"![小红书配图]({url_to_rel[img_url]})")
+
+            md = _ensure_source_link_footer("\n\n".join(xhs_blocks), item.url)
             saved_path = save_markdown_archive(item, md)
             return md, saved_path
 

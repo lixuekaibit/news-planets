@@ -33,6 +33,7 @@ from app.services.article_summarizer import (
     is_anti_bot_verification_page,
     rewrite_markdown_media_urls,
 )
+from app.services.cookie_alerts import list_cookie_alerts
 from app.services.data_board import (
     DataProviderError,
     DataTabNotFoundError,
@@ -440,6 +441,7 @@ def get_status(db: Session = Depends(get_db)) -> dict:
         "ai_enabled": settings.ai_enabled,
         "schedule": f"{settings.daily_fetch_hour:02d}:{settings.daily_fetch_minute:02d} ({settings.scheduler_timezone})",
         "latest_run": run_out,
+        "cookie_alerts": list_cookie_alerts(),
     }
 
 

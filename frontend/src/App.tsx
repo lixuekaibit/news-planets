@@ -629,6 +629,7 @@ export default function App() {
   }
 
   const isBusy = refreshing || Boolean(status?.is_running);
+  const cookieAlerts = status?.cookie_alerts ?? [];
   const showLogout = auth.auth_required && auth.auth_mode !== "cloudflare_access";
   const skyClassName = [
     "sky",
@@ -952,6 +953,7 @@ export default function App() {
           loading={loadingNews}
           refreshing={isBusy}
           activeDate={activeDate}
+          cookieAlerts={cookieAlerts}
           onClose={closeFeed}
           onRefresh={() => handleRefresh(activePlanet?.slug)}
         />

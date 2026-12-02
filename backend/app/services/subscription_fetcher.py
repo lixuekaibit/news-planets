@@ -26,6 +26,10 @@ from app.services.fetcher import (
     compute_url_hash,
     normalize_url,
 )
+from app.services.douyin_fetcher import (
+    fetch_douyin_user_timeline,
+    is_douyin_url,
+)
 from app.services.instagram_fetcher import (
     fetch_instagram_user_timeline,
     is_instagram_url,
@@ -249,6 +253,9 @@ async def fetch_subscription_video(
         yt_rss_results = await _try_youtube_channel_rss(client, source, planet_slug, planet_name)
         if yt_rss_results is not None:
             return yt_rss_results
+
+    if is_douyin_url(source.url):
+        return await fetch_douyin_user_timeline(source, planet_slug, planet_name)
 
     ytdlp_exe = shutil.which(settings.ytdlp_bin)
     if not ytdlp_exe:
@@ -530,6 +537,9 @@ async def fetch_subscription_auto(
 
     if is_instagram_url(source.url):
         return await fetch_instagram_user_timeline(source, planet_slug, planet_name)
+
+    if is_douyin_url(source.url):
+        return await fetch_douyin_user_timeline(source, planet_slug, planet_name)
 
     if is_wechat_album_url(source.url):
         return await fetch_wechat_album(client, source, planet_slug, planet_name)

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   FileText,
@@ -11,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { NewsDetail, NewsItem, Planet } from "../types";
+import type { CookieAlert, NewsDetail, NewsItem, Planet } from "../types";
 import { MarkdownView } from "./MarkdownView";
 
 interface PlanetNewsFeedProps {
@@ -21,6 +22,7 @@ interface PlanetNewsFeedProps {
   loading: boolean;
   refreshing?: boolean;
   activeDate: string;
+  cookieAlerts?: CookieAlert[];
   onClose: () => void;
   onRefresh: () => void;
 }
@@ -32,6 +34,7 @@ export function PlanetNewsFeed({
   loading,
   refreshing = false,
   activeDate,
+  cookieAlerts = [],
   onClose,
   onRefresh,
 }: PlanetNewsFeedProps) {
@@ -164,6 +167,49 @@ export function PlanetNewsFeed({
         </div>
 
         {/* Body: either Detailed Markdown Reader OR News List */}
+        {activePlanet.slug === "subscriptions" &&
+          !selectedItem &&
+          cookieAlerts &&
+          cookieAlerts.length > 0 && (
+            <div className="mx-4 sm:mx-5 mt-3 shrink-0 rounded-2xl border border-amber-400/25 bg-amber-500/12 px-4 py-3 text-amber-100 backdrop-blur-md">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-amber-200">
+                      部分订阅平台登录凭证需要更新
+                    </span>
+                    <span className="text-[11px] text-amber-200/80">
+                      请重新导出 Cookie 文件后点击「采集更新」
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {cookieAlerts.map((alert, idx) => (
+                      <div
+                        key={`${alert.platform}-${alert.source_name}-${idx}`}
+                        className="text-xs leading-relaxed text-amber-100/90"
+                      >
+                        <span className="font-medium text-amber-200">
+                          {alert.platform_label}
+                        </span>
+                        <span className="mx-1.5 text-amber-300/60">·</span>
+                        <span>{alert.message}</span>
+                        {alert.cookie_path && (
+                          <div
+                            className="mt-0.5 truncate font-mono text-[11px] text-amber-200/75"
+                            title={alert.cookie_path}
+                          >
+                            Cookie 路径：{alert.cookie_path}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
         {selectedItem ? (
           <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 custom-scrollbar">
             {loadingDetail ? (

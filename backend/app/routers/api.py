@@ -29,9 +29,11 @@ from app.schemas import (
 from app.security import AdminDep, ViewerDep
 from app.services.article_summarizer import (
     build_media_url,
+    find_existing_video_path,
     generate_detailed_markdown,
     is_anti_bot_verification_page,
     rewrite_markdown_media_urls,
+    schedule_video_download,
 )
 from app.services.cookie_alerts import list_cookie_alerts
 from app.services.data_board import (
@@ -257,11 +259,22 @@ async def get_news_detail(
         and not is_anti_bot_verification_page(item.detail_md or "")
     )
     if has_cached and not regenerate:
+        cached_video_path = item.video_path
         cached_video_url = (
-            build_media_url(item.video_path)
-            if item.video_path and Path(item.video_path).is_file()
+            build_media_url(cached_video_path)
+            if cached_video_path and Path(cached_video_path).is_file()
             else None
         )
+        if (item.content_type or "article") == "video" and not cached_video_url:
+            existing_video = find_existing_video_path(item)
+            if existing_video:
+                item.video_path = existing_video
+                db.commit()
+                db.refresh(item)
+                cached_video_path = existing_video
+                cached_video_url = build_media_url(existing_video)
+            else:
+                schedule_video_download(item)
         return NewsDetailOut(
             id=item.id,
             planet_slug=planet.slug,
@@ -277,7 +290,7 @@ async def get_news_detail(
             detail_md=rewrite_markdown_media_urls(item.detail_md, item.md_path),
             md_path=item.md_path,
             content_type=item.content_type or "article",
-            video_path=item.video_path,
+            video_path=cached_video_path,
             video_url=cached_video_url,
             ai_generated=True,
             cached=True,

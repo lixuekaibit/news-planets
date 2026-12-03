@@ -52,8 +52,10 @@ class Settings(BaseSettings):
     cookies_dir: str = str(BASE_DIR / "data" / "cookies")
     ytdlp_cookies_from_browser: str = ""
     ytdlp_bin: str = "yt-dlp"
+    ffmpeg_bin: str = "ffmpeg"
     video_download_timeout_seconds: int = 3600
     video_download_concurrent_fragments: int = 8
+    video_range_chunk_bytes: int = 4 * 1024 * 1024
     douyin_playwright_timeout_seconds: int = 35
     douyin_playwright_headless: bool = True
     x_rss_bridge_base: str = ""

@@ -345,7 +345,7 @@ ALLOWED_MEDIA_EXTENSIONS = {
 }
 
 
-def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 65536):
+def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 256 * 1024):
     with file_path.open("rb") as f:
         f.seek(start)
         remaining = end - start + 1
@@ -357,7 +357,7 @@ def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 65
             yield chunk
 
 
-@router.get("/media/file", dependencies=[ViewerDep])
+@router.api_route("/media/file", methods=["GET", "HEAD"], dependencies=[ViewerDep])
 def get_media_file(
     request: Request,
     path: str = Query(..., min_length=1),
@@ -379,7 +379,21 @@ def get_media_file(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
 
     media_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-    file_size = target.stat().st_size
+    stat_result = target.stat()
+    file_size = stat_result.st_size
+    common_headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=86400",
+        "ETag": f'"{stat_result.st_mtime_ns:x}-{file_size:x}"',
+    }
+
+    if request.method == "HEAD":
+        return Response(
+            status_code=status.HTTP_200_OK,
+            headers={**common_headers, "Content-Length": str(file_size)},
+            media_type=media_type,
+        )
+
     range_header = request.headers.get("range")
 
     if range_header:
@@ -405,10 +419,15 @@ def get_media_file(
                 headers={"Content-Range": f"bytes */{file_size}"},
             )
 
+        if media_type.startswith("video/"):
+            max_chunk = max(1, settings.video_range_chunk_bytes)
+            if not end_str or (end - start + 1) > max_chunk:
+                end = min(end, start + max_chunk - 1)
+
         content_length = end - start + 1
         headers = {
+            **common_headers,
             "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Accept-Ranges": "bytes",
             "Content-Length": str(content_length),
         }
         return StreamingResponse(
@@ -421,7 +440,7 @@ def get_media_file(
     return FileResponse(
         target,
         media_type=media_type,
-        headers={"Accept-Ranges": "bytes"},
+        headers=common_headers,
     )
 
 

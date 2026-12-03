@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 # Per-item lock to prevent duplicate concurrent agy / yt-dlp invocations
 _item_locks: dict[int, asyncio.Lock] = {}
+# Per-item background video download tasks to avoid blocking /detail or duplicate writes
+_video_download_tasks: dict[int, asyncio.Task[None]] = {}
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -842,26 +844,71 @@ def _clean_subtitle_text(raw_sub: str) -> str:
     return "\n".join(lines)[:8000]
 
 
-async def _download_video_and_subtitles(item: NewsItem) -> tuple[str | None, str]:
-    """Download mp4 video via yt-dlp and extract plain-text subtitles if available."""
-    ytdlp_exe = shutil.which(settings.ytdlp_bin)
-    if not ytdlp_exe or not is_safe_http_url(item.url):
-        return None, ""
-
+def _resolve_video_target(item: NewsItem) -> tuple[Path, str]:
     source_dir_name = resolve_xdownloader_source(item.url, item.source_name)
     target_dir = Path(settings.md_archive_dir) / source_dir_name
-    target_dir.mkdir(parents=True, exist_ok=True)
-
     safe_title = sanitize_filename(item.title_zh or item.original_title)
     stem = f"{item.digest_date}_{safe_title}_{item.id}"
-    cookie_args = build_ytdlp_cookie_args(item.url, item.source_name)
+    return target_dir, stem
 
-    video_path: str | None = None
+
+def find_existing_video_path(item: NewsItem) -> str | None:
+    """Return an already-downloaded video file path on disk for this item, if present."""
+    target_dir, stem = _resolve_video_target(item)
+    if not target_dir.is_dir():
+        return None
+    for candidate in sorted(target_dir.glob(f"{stem}.*")):
+        if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+async def _terminate_subprocess(proc: asyncio.subprocess.Process | None) -> None:
+    """Ensure a timed-out or cancelled subprocess is terminated and reaped."""
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except Exception:
+        pass
+
+
+def _persist_video_path(item_id: int, video_path: str) -> None:
+    from app.database import SessionLocal
+
+    with SessionLocal() as db:
+        record = db.get(NewsItem, item_id)
+        if record is not None and record.video_path != video_path:
+            record.video_path = video_path
+            db.commit()
+
+
+async def _download_video_file(
+    item_id: int,
+    url: str,
+    source_name: str,
+    target_dir: Path,
+    stem: str,
+) -> str | None:
+    """Download original-quality mp4 video via yt-dlp without resolution or size limits."""
+    ytdlp_exe = shutil.which(settings.ytdlp_bin)
+    if not ytdlp_exe or not is_safe_http_url(url):
+        return None
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cookie_args = build_ytdlp_cookie_args(url, source_name)
     output_template = str(target_dir / f"{stem}.%(ext)s")
+    concurrent_fragments = str(max(1, settings.video_download_concurrent_fragments))
     dl_cmd = [
         ytdlp_exe,
         "--no-progress",
         "--no-overwrites",
+        "-N",
+        concurrent_fragments,
         "-f",
         "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "--merge-output-format",
@@ -869,8 +916,9 @@ async def _download_video_and_subtitles(item: NewsItem) -> tuple[str | None, str
         *cookie_args,
         "-o",
         output_template,
-        item.url,
+        url,
     ]
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             *dl_cmd,
@@ -878,16 +926,76 @@ async def _download_video_and_subtitles(item: NewsItem) -> tuple[str | None, str
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await asyncio.wait_for(proc.communicate(), timeout=settings.video_download_timeout_seconds)
+        _, stderr_bytes = await asyncio.wait_for(
+            proc.communicate(),
+            timeout=settings.video_download_timeout_seconds,
+        )
+        if proc.returncode != 0:
+            err_tail = stderr_bytes.decode("utf-8", errors="ignore").strip()[-400:]
+            logger.warning(
+                "yt-dlp video download exited %s for item %s (%s): %s",
+                proc.returncode,
+                item_id,
+                url,
+                err_tail or "no stderr",
+            )
+    except asyncio.CancelledError:
+        await _terminate_subprocess(proc)
+        raise
     except Exception as exc:
-        logger.warning("yt-dlp video download failed for %s: %s", item.url, exc)
+        await _terminate_subprocess(proc)
+        logger.warning(
+            "yt-dlp video download failed for item %s (%s): %s: %s",
+            item_id,
+            url,
+            type(exc).__name__,
+            exc or f"timeout={settings.video_download_timeout_seconds}s",
+        )
 
     for candidate in sorted(target_dir.glob(f"{stem}.*")):
         if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
-            video_path = str(candidate)
-            break
+            return str(candidate)
+    return None
 
+
+def schedule_video_download(item: NewsItem) -> bool:
+    """Start a deduplicated background yt-dlp download for a video item."""
+    if not shutil.which(settings.ytdlp_bin) or not is_safe_http_url(item.url):
+        return False
+    if find_existing_video_path(item):
+        return False
+    existing_task = _video_download_tasks.get(item.id)
+    if existing_task is not None and not existing_task.done():
+        return False
+
+    item_id = item.id
+    url = item.url
+    source_name = item.source_name
+    target_dir, stem = _resolve_video_target(item)
+
+    async def _runner() -> None:
+        try:
+            logger.info("Background video download started for item %s (%s)", item_id, url)
+            downloaded = await _download_video_file(item_id, url, source_name, target_dir, stem)
+            if downloaded:
+                await asyncio.to_thread(_persist_video_path, item_id, downloaded)
+                logger.info("Background video download completed for item %s: %s", item_id, downloaded)
+        finally:
+            _video_download_tasks.pop(item_id, None)
+
+    _video_download_tasks[item_id] = asyncio.create_task(_runner())
+    return True
+
+
+async def _extract_video_subtitles(item: NewsItem) -> str:
+    """Extract plain-text subtitles via yt-dlp without downloading the video."""
+    ytdlp_exe = shutil.which(settings.ytdlp_bin)
+    if not ytdlp_exe or not is_safe_http_url(item.url):
+        return ""
+
+    cookie_args = build_ytdlp_cookie_args(item.url, item.source_name)
     subtitle_text = ""
+    sub_proc: asyncio.subprocess.Process | None = None
     try:
         with tempfile.TemporaryDirectory(prefix="news_planets_sub_") as sub_tmp:
             sub_cmd = [
@@ -917,17 +1025,24 @@ async def _download_video_and_subtitles(item: NewsItem) -> tuple[str | None, str
                     subtitle_text = _clean_subtitle_text(sub_file.read_text("utf-8", errors="ignore"))
                     if subtitle_text:
                         break
+    except asyncio.CancelledError:
+        await _terminate_subprocess(sub_proc)
+        raise
     except Exception as exc:
-        logger.debug("Subtitle extraction failed for %s: %s", item.url, exc)
+        await _terminate_subprocess(sub_proc)
+        logger.debug("Subtitle extraction failed for %s: %s: %s", item.url, type(exc).__name__, exc)
 
-    return video_path, subtitle_text
+    return subtitle_text
 
 
 async def _generate_video_markdown(
     item: NewsItem,
     planet: Planet,
 ) -> tuple[str, str, bool, str | None]:
-    video_path, subtitle_text = await _download_video_and_subtitles(item)
+    video_path = find_existing_video_path(item)
+    if not video_path:
+        schedule_video_download(item)
+    subtitle_text = await _extract_video_subtitles(item)
     post_text = ""
     post_label = "推文完整文案"
     if is_x_url(item.url):

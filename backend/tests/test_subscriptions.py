@@ -990,3 +990,146 @@ def test_fetch_article_full_text_returns_empty_on_wechat_captcha(monkeypatch):
 
     text = asyncio.run(fetch_article_full_text("https://mp.weixin.qq.com/s/blocked", "WeChat"))
     assert text == ""
+
+
+def test_media_file_video_range_capping_and_head(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "video_range_chunk_bytes", 16)
+    monkeypatch.setattr(settings, "app_access_token", "")
+    monkeypatch.setattr(settings, "trust_cloudflare_access", False)
+
+    video_dir = tmp_path / "youtube"
+    video_dir.mkdir(parents=True, exist_ok=True)
+    video_path = video_dir / "stream.mp4"
+    video_bytes = bytes(range(100))
+    video_path.write_bytes(video_bytes)
+
+    with TestClient(app) as client:
+        # HEAD returns metadata headers without body
+        r_head = client.head("/api/media/file?path=youtube/stream.mp4")
+        assert r_head.status_code == 200
+        assert r_head.headers.get("accept-ranges") == "bytes"
+        assert r_head.headers.get("cache-control") == "private, max-age=86400"
+        assert r_head.headers.get("etag")
+        assert r_head.headers.get("content-length") == str(len(video_bytes))
+        assert r_head.content == b""
+
+        # Open-ended Range is capped to video_range_chunk_bytes
+        r_open = client.get(
+            "/api/media/file?path=youtube/stream.mp4",
+            headers={"Range": "bytes=0-"},
+        )
+        assert r_open.status_code == 206
+        assert r_open.headers.get("content-range") == "bytes 0-15/100"
+        assert r_open.headers.get("content-length") == "16"
+        assert r_open.headers.get("etag") == r_head.headers.get("etag")
+        assert r_open.content == video_bytes[0:16]
+
+        # Continuation Range also capped to 16 bytes
+        r_cont = client.get(
+            "/api/media/file?path=youtube/stream.mp4",
+            headers={"Range": "bytes=16-"},
+        )
+        assert r_cont.status_code == 206
+        assert r_cont.headers.get("content-range") == "bytes 16-31/100"
+        assert r_cont.content == video_bytes[16:32]
+
+        # Oversized explicit Range is capped to 16 bytes
+        r_big = client.get(
+            "/api/media/file?path=youtube/stream.mp4",
+            headers={"Range": "bytes=10-80"},
+        )
+        assert r_big.status_code == 206
+        assert r_big.headers.get("content-range") == "bytes 10-25/100"
+        assert r_big.content == video_bytes[10:26]
+
+        # Short explicit Range is honored as requested
+        r_short = client.get(
+            "/api/media/file?path=youtube/stream.mp4",
+            headers={"Range": "bytes=0-1"},
+        )
+        assert r_short.status_code == 206
+        assert r_short.headers.get("content-range") == "bytes 0-1/100"
+        assert r_short.content == video_bytes[0:2]
+
+
+def test_rate_limit_exempts_media_file_and_security_headers_present():
+    from fastapi import FastAPI
+    from app.security import RateLimitMiddleware, SecurityHeadersMiddleware
+
+    sub_app = FastAPI()
+    sub_app.add_middleware(SecurityHeadersMiddleware)
+    sub_app.add_middleware(RateLimitMiddleware, max_requests_per_minute=2)
+
+    @sub_app.get("/api/media/file")
+    def fake_media():
+        return {"ok": True}
+
+    @sub_app.get("/api/other")
+    def fake_other():
+        return {"ok": True}
+
+    with TestClient(sub_app) as client:
+        for _ in range(4):
+            r_media = client.get("/api/media/file")
+            assert r_media.status_code == 200
+            assert r_media.headers.get("x-content-type-options") == "nosniff"
+            assert r_media.headers.get("x-frame-options") == "DENY"
+            assert r_media.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+            assert r_media.headers.get("permissions-policy") == "camera=(), microphone=(), geolocation=()"
+            assert "default-src 'self'" in (r_media.headers.get("content-security-policy") or "")
+
+        assert client.get("/api/other").status_code == 200
+        assert client.get("/api/other").status_code == 200
+        r_limited = client.get("/api/other")
+        assert r_limited.status_code == 429
+        assert r_limited.headers.get("retry-after") == "60"
+
+
+def test_remux_mp4_faststart_success_and_fallback(tmp_path: Path, monkeypatch):
+    import shutil
+    from app.services import article_summarizer as summarizer_mod
+
+    video_path = tmp_path / "clip.mp4"
+    original_bytes = b"original-mp4-bytes"
+    video_path.write_bytes(original_bytes)
+
+    monkeypatch.setattr(shutil, "which", lambda _bin: "/usr/bin/ffmpeg")
+
+    # 1. Success replaces original atomically and cleans up temp file
+    class FakeSuccessProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec_success(*cmd, **_kwargs):
+        out_path = Path(cmd[-1])
+        out_path.write_bytes(b"faststart-mp4-bytes")
+        return FakeSuccessProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec_success)
+    result = asyncio.run(summarizer_mod._remux_mp4_faststart(video_path))
+    assert result == video_path
+    assert video_path.read_bytes() == b"faststart-mp4-bytes"
+    assert not video_path.with_name("clip.faststart.tmp.mp4").exists()
+
+    # 2. Failure preserves original and cleans up temp file
+    video_path.write_bytes(original_bytes)
+
+    class FakeFailProc:
+        returncode = 1
+
+        async def communicate(self):
+            return b"", b"remux error"
+
+    async def fake_exec_fail(*cmd, **_kwargs):
+        out_path = Path(cmd[-1])
+        out_path.write_bytes(b"partial-corrupt")
+        return FakeFailProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec_fail)
+    result_fail = asyncio.run(summarizer_mod._remux_mp4_faststart(video_path))
+    assert result_fail == video_path
+    assert video_path.read_bytes() == original_bytes
+    assert not video_path.with_name("clip.faststart.tmp.mp4").exists()

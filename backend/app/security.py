@@ -3,11 +3,9 @@ from __future__ import annotations
 import hmac
 import time
 from collections import defaultdict, deque
-from typing import Callable
 
 from fastapi import Depends, HTTPException, Request, Response, status
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app.config import settings
@@ -119,57 +117,94 @@ def require_admin(request: Request) -> None:
     )
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
+class RateLimitMiddleware:
     def __init__(self, app, max_requests_per_minute: int = 120) -> None:
-        super().__init__(app)
+        self.app = app
         self.max_requests = max_requests_per_minute
         self.window_seconds = 60.0
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
-    async def dispatch(self, request: Request, call_next: Callable):
-        # Skip rate limit for static assets and health check
-        path = request.url.path
-        if not path.startswith("/api/") or path == "/api/health":
-            return await call_next(request)
+    @staticmethod
+    def _extract_client_ip(scope: dict) -> str:
+        client = scope.get("client")
+        peer = client[0] if client else ""
+        if peer in LOOPBACK_HOSTS:
+            for name, value in scope.get("headers", []):
+                if name.lower() == b"cf-connecting-ip":
+                    cf_ip = value.decode("latin-1").strip()
+                    if cf_ip:
+                        return cf_ip
+        return peer or "unknown"
 
-        ip = get_client_ip(request)
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # Skip rate limit for static assets, health check, and media streaming
+        path = scope.get("path", "")
+        if not path.startswith("/api/") or path in ("/api/health", "/api/media/file"):
+            await self.app(scope, receive, send)
+            return
+
+        ip = self._extract_client_ip(scope)
         now = time.monotonic()
         bucket = self._hits[ip]
         while bucket and now - bucket[0] > self.window_seconds:
             bucket.popleft()
 
         if len(bucket) >= self.max_requests:
-            return JSONResponse(
+            response = JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 content={"detail": "Too many requests. Please slow down."},
                 headers={"Retry-After": "60"},
             )
+            await response(scope, receive, send)
+            return
 
         bucket.append(now)
-        return await call_next(request)
+        await self.app(scope, receive, send)
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: Callable):
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
-        )
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com data:; "
-            "img-src 'self' data: blob: https:; "
-            "media-src 'self' https://d8j0ntlcm91z4.cloudfront.net; "
-            "connect-src 'self'; "
-            "frame-ancestors 'none';",
-        )
-        return response
+class SecurityHeadersMiddleware:
+    _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+        (
+            b"content-security-policy",
+            b"default-src 'self'; "
+            b"script-src 'self' 'unsafe-inline'; "
+            b"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            b"font-src 'self' https://fonts.gstatic.com data:; "
+            b"img-src 'self' data: blob: https:; "
+            b"media-src 'self' https://d8j0ntlcm91z4.cloudfront.net; "
+            b"connect-src 'self'; "
+            b"frame-ancestors 'none';",
+        ),
+    )
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in headers}
+                for name, value in self._SECURITY_HEADERS:
+                    if name not in existing:
+                        headers.append((name, value))
+                        existing.add(name)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 ViewerDep = Depends(require_viewer)

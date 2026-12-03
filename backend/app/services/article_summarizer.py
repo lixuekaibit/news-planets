@@ -887,6 +887,55 @@ def _persist_video_path(item_id: int, video_path: str) -> None:
             db.commit()
 
 
+async def _remux_mp4_faststart(video_path: Path) -> Path:
+    """Losslessly move MP4 moov atom to the front for instant HTTP Range streaming."""
+    if video_path.suffix.lower() != ".mp4":
+        return video_path
+    ffmpeg_exe = shutil.which(settings.ffmpeg_bin)
+    if not ffmpeg_exe or not video_path.is_file():
+        return video_path
+
+    tmp_path = video_path.with_name(f"{video_path.stem}.faststart.tmp{video_path.suffix}")
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg_exe,
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(video_path),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(tmp_path),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=120)
+        if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            tmp_path.replace(video_path)
+            return video_path
+        err_tail = stderr_bytes.decode("utf-8", errors="ignore").strip()[-300:]
+        logger.warning(
+            "ffmpeg faststart remux failed (%s) for %s: %s",
+            proc.returncode,
+            video_path,
+            err_tail or "no stderr",
+        )
+    except asyncio.CancelledError:
+        await _terminate_subprocess(proc)
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        await _terminate_subprocess(proc)
+        logger.warning("ffmpeg faststart remux error for %s: %s", video_path, exc)
+    tmp_path.unlink(missing_ok=True)
+    return video_path
+
+
 async def _download_video_file(
     item_id: int,
     url: str,
@@ -954,7 +1003,8 @@ async def _download_video_file(
 
     for candidate in sorted(target_dir.glob(f"{stem}.*")):
         if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
-            return str(candidate)
+            remuxed = await _remux_mp4_faststart(candidate)
+            return str(remuxed)
     return None
 
 

@@ -238,15 +238,28 @@ def test_data_board_api_endpoints_and_auth(client: TestClient, data_env, monkeyp
     assert planets_res.status_code == 200
     data_planet = next(p for p in planets_res.json() if p["slug"] == "data")
     assert data_planet["source_names"] == ["斗鱼", "抖音热点", "YouTube 热门"]
-    assert data_planet["news_count"] == 17
+    assert data_planet["news_count"] == 15
 
     # Config endpoint
     cfg_res = client.get("/api/data/config", headers=headers)
     assert cfg_res.status_code == 200
     sources_json = cfg_res.json()["sources"]
     assert [s["id"] for s in sources_json] == ["douyu", "douyin", "youtube"]
+    assert sources_json[0]["regions"] == []
+    assert sources_json[1]["regions"] == []
+    assert sources_json[2]["regions"] == [
+        {"id": "zh_global", "name": "全球华语"},
+        {"id": "us", "name": "美国"},
+    ]
     assert len(sources_json[1]["categories"]) == 6
-    assert len(sources_json[2]["categories"]) == 8
+    assert [c["id"] for c in sources_json[2]["categories"]] == [
+        "film_animation",
+        "people_blogs",
+        "news_politics",
+        "entertainment",
+        "science_tech",
+        "howto_style",
+    ]
 
     # Unknown source/category returns 404
     not_found = client.get(
@@ -766,7 +779,7 @@ async def test_youtube_most_popular_all_regions_fail(data_env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_youtube_most_popular_us_all_omits_category_id(data_env, monkeypatch):
+async def test_youtube_most_popular_omits_category_id_when_unset(data_env, monkeypatch):
     monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
     captured_queries: list[dict] = []
 
@@ -798,10 +811,138 @@ async def test_youtube_most_popular_us_all_omits_category_id(data_env, monkeypat
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
 
-    res = await refresh_data_content("youtube", "us_all", "2026-12-04")
-    assert res.exists is True
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {"regions": ["US"], "region_label": "美国", "category_label": "全部分类"},
+    )
     assert len(captured_queries) == 1
     assert captured_queries[0]["regionCode"] == "US"
     assert "videoCategoryId" not in captured_queries[0]
-    assert "全部分类" in res.content_md
-    assert "**US Viral** [观看](https://www.youtube.com/watch?v=us_vid_1)" in res.content_md
+    assert "全部分类" in md
+    assert "**US Viral** [观看](https://www.youtube.com/watch?v=us_vid_1)" in md
+
+
+@pytest.mark.asyncio
+async def test_youtube_region_switching_and_isolation(client: TestClient, data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    captured_queries: list[dict] = []
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        captured_queries.append(dict(params or {}))
+        region = (params or {}).get("regionCode")
+        return MockResponse(
+            {
+                "items": [
+                    {
+                        "id": f"vid_{region}",
+                        "snippet": {
+                            "title": f"{region} Video",
+                            "channelTitle": f"{region} Channel",
+                            "publishedAt": "2026-12-04T08:00:00Z",
+                        },
+                        "statistics": {"viewCount": "10000", "likeCount": "100"},
+                        "contentDetails": {"duration": "PT3M20S"},
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    viewer_headers = {"X-Access-Token": "test-secret-passcode"}
+    admin_headers = {"X-Admin-Key": "test-admin-key"}
+
+    # Omitted region defaults to zh_global (TW, HK, SG)
+    default_refresh = client.post(
+        "/api/data/refresh",
+        json={"source_id": "youtube", "category_id": "people_blogs", "date": "2026-12-04"},
+        headers=admin_headers,
+    )
+    assert default_refresh.status_code == 200
+    default_body = default_refresh.json()
+    assert default_body["region_id"] == "zh_global"
+    assert default_body["region_name"] == "全球华语"
+    assert [q["regionCode"] for q in captured_queries] == ["TW", "HK", "SG"]
+    assert all(q["videoCategoryId"] == "22" for q in captured_queries)
+    assert (data_env / "youtube" / "most_popular_2026-12-04_zh_global_people_blogs.md").is_file()
+
+    # Switching to region="us" uses US params and writes a separate archive file
+    captured_queries.clear()
+    us_refresh = client.post(
+        "/api/data/refresh",
+        json={
+            "source_id": "youtube",
+            "category_id": "people_blogs",
+            "region_id": "us",
+            "date": "2026-12-04",
+        },
+        headers=admin_headers,
+    )
+    assert us_refresh.status_code == 200
+    us_body = us_refresh.json()
+    assert us_body["region_id"] == "us"
+    assert us_body["region_name"] == "美国"
+    assert [q["regionCode"] for q in captured_queries] == ["US"]
+    assert captured_queries[0]["videoCategoryId"] == "22"
+    assert (data_env / "youtube" / "most_popular_2026-12-04_us_people_blogs.md").is_file()
+
+    # Reading content with omitted region returns zh_global, while ?region=us returns US
+    zh_read = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert zh_read.status_code == 200
+    assert zh_read.json()["region_id"] == "zh_global"
+    assert "TW Video" in zh_read.json()["content_md"]
+
+    us_read = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&region=us&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert us_read.status_code == 200
+    assert us_read.json()["region_id"] == "us"
+    assert "US Video" in us_read.json()["content_md"]
+
+    # Invalid region returns 404
+    bad_region_get = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&region=invalid_region&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert bad_region_get.status_code == 404
+
+    bad_region_post = client.post(
+        "/api/data/refresh",
+        json={
+            "source_id": "youtube",
+            "category_id": "people_blogs",
+            "region_id": "invalid_region",
+            "date": "2026-12-04",
+        },
+        headers=admin_headers,
+    )
+    assert bad_region_post.status_code == 404
+
+    # Sources without regions (douyu, douyin) remain backward-compatible and reject unknown regions
+    douyu_read = client.get(
+        "/api/data/content?source=douyu&category=daily&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert douyu_read.status_code == 200
+    assert douyu_read.json()["region_id"] is None
+    assert douyu_read.json()["region_name"] is None
+
+    douyin_bad_region = client.get(
+        "/api/data/content?source=douyin&category=hot_board&region=us&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert douyin_bad_region.status_code == 404

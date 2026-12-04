@@ -110,11 +110,17 @@ export interface DataCategory {
   name: string;
 }
 
+export interface DataRegion {
+  id: string;
+  name: string;
+}
+
 export interface DataSourceConfig {
   id: string;
   name: string;
   description: string;
   categories: DataCategory[];
+  regions?: DataRegion[];
 }
 
 export interface DataConfigResponse {
@@ -126,6 +132,8 @@ export interface DataContentResponse {
   source_name: string;
   category_id: string;
   category_name: string;
+  region_id?: string | null;
+  region_name?: string | null;
   requested_date: string;
   actual_date: string | null;
   is_fallback: boolean;

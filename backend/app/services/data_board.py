@@ -15,7 +15,13 @@ import httpx
 import yaml
 
 from app.config import settings
-from app.schemas import DataCategoryOut, DataConfigOut, DataContentOut, DataSourceOut
+from app.schemas import (
+    DataCategoryOut,
+    DataConfigOut,
+    DataContentOut,
+    DataRegionOut,
+    DataSourceOut,
+)
 from app.services.article_summarizer import _run_agy_markdown
 from app.services.douyin_cli_client import (
     DouyinCliAuthError,
@@ -28,6 +34,7 @@ from app.services.douyin_cli_client import (
 )
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_REGION_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _MODE_LABELS: dict[str, str] = {
     "daily": "日排名",
@@ -54,6 +61,13 @@ class DataProviderError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class DataRegionConfig:
+    id: str
+    name: str
+    params: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class DataCategoryConfig:
     id: str
     name: str
@@ -67,12 +81,13 @@ class DataSourceConfig:
     id: str
     name: str
     description: str = ""
+    regions: list[DataRegionConfig] = field(default_factory=list)
     categories: list[DataCategoryConfig] = field(default_factory=list)
 
 
 DataProviderFn = Callable[[str, dict[str, Any]], Awaitable[str]]
 
-_refresh_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+_refresh_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
 
 
 def _get_tz() -> ZoneInfo | timezone:
@@ -133,11 +148,29 @@ def load_data_tabs_config() -> list[DataSourceConfig]:
         if not categories:
             continue
 
+        regions: list[DataRegionConfig] = []
+        for reg in src.get("regions") or []:
+            if not isinstance(reg, dict) or not reg.get("enabled", True):
+                continue
+            reg_id = str(reg.get("id") or "").strip()
+            reg_name = str(reg.get("name") or "").strip()
+            if not reg_id or not reg_name or not _REGION_ID_RE.fullmatch(reg_id):
+                continue
+            reg_params = reg.get("params") if isinstance(reg.get("params"), dict) else {}
+            regions.append(
+                DataRegionConfig(
+                    id=reg_id,
+                    name=reg_name,
+                    params=dict(reg_params),
+                )
+            )
+
         sources.append(
             DataSourceConfig(
                 id=src_id,
                 name=src_name,
                 description=str(src.get("description") or "").strip(),
+                regions=regions,
                 categories=categories,
             )
         )
@@ -153,6 +186,10 @@ def get_data_config() -> DataConfigOut:
                 id=src.id,
                 name=src.name,
                 description=src.description,
+                regions=[
+                    DataRegionOut(id=reg.id, name=reg.name)
+                    for reg in src.regions
+                ],
                 categories=[
                     DataCategoryOut(id=cat.id, name=cat.name)
                     for cat in src.categories
@@ -177,13 +214,50 @@ def _find_source_and_category(
     raise DataTabNotFoundError(f"Data source '{source_id}' not found")
 
 
-def resolve_archive_path(archive_pattern: str, target_date: str) -> Path:
+def _resolve_region(
+    src: DataSourceConfig, region_id: str | None
+) -> DataRegionConfig | None:
+    """Resolve region for a source, validating characters and defaulting when appropriate."""
+    cleaned = (region_id or "").strip() or None
+    if cleaned is not None and not _REGION_ID_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid region_id: {region_id}")
+
+    if not src.regions:
+        if cleaned is not None:
+            raise DataTabNotFoundError(
+                f"Region '{cleaned}' is not supported for source '{src.id}'"
+            )
+        return None
+
+    if cleaned is None:
+        return src.regions[0]
+
+    for reg in src.regions:
+        if reg.id == cleaned:
+            return reg
+    raise DataTabNotFoundError(
+        f"Region '{cleaned}' not found under source '{src.id}'"
+    )
+
+
+def resolve_archive_path(
+    archive_pattern: str, target_date: str, region_id: str | None = None
+) -> Path:
     """Resolve archive_pattern against md_archive_dir while preventing path traversal."""
     clean_date = validate_date_str(target_date)
     if not archive_pattern or "\x00" in archive_pattern:
         raise ValueError("Invalid archive pattern")
 
+    clean_region = (region_id or "").strip() or None
+    if clean_region is not None and not _REGION_ID_RE.fullmatch(clean_region):
+        raise ValueError(f"Invalid region_id: {region_id}")
+
     rel_str = archive_pattern.replace("{date}", clean_date)
+    if "{region}" in rel_str:
+        if not clean_region:
+            raise ValueError("Archive pattern requires a valid region_id")
+        rel_str = rel_str.replace("{region}", clean_region)
+
     if "\x00" in rel_str or Path(rel_str).is_absolute():
         raise ValueError("Archive pattern must be a relative path")
 
@@ -208,11 +282,17 @@ def _format_mtime_iso(file_path: Path) -> str:
 
 
 def _find_latest_fallback_file(
-    archive_pattern: str, parent_dir: Path, archive_root: Path
+    archive_pattern: str,
+    parent_dir: Path,
+    archive_root: Path,
+    region_id: str | None = None,
 ) -> tuple[Path, str] | None:
     if not parent_dir.is_dir():
         return None
-    filename_regex = _build_filename_regex(Path(archive_pattern).name)
+    pattern_name = Path(archive_pattern).name
+    if region_id:
+        pattern_name = pattern_name.replace("{region}", region_id)
+    filename_regex = _build_filename_regex(pattern_name)
     best_date: str | None = None
     best_path: Path | None = None
 
@@ -241,12 +321,20 @@ def _find_latest_fallback_file(
 
 
 def read_data_content(
-    source_id: str, category_id: str, target_date: str
+    source_id: str,
+    category_id: str,
+    target_date: str,
+    region_id: str | None = None,
 ) -> DataContentOut:
     """Read Markdown content for target_date, falling back to latest available date."""
     clean_date = validate_date_str(target_date)
     src, cat = _find_source_and_category(source_id, category_id)
-    exact_path = resolve_archive_path(cat.archive_pattern, clean_date)
+    region = _resolve_region(src, region_id)
+    resolved_region_id = region.id if region else None
+    resolved_region_name = region.name if region else None
+    exact_path = resolve_archive_path(
+        cat.archive_pattern, clean_date, region_id=resolved_region_id
+    )
     archive_root = Path(settings.md_archive_dir).resolve()
 
     if exact_path.is_file():
@@ -255,6 +343,8 @@ def read_data_content(
             source_name=src.name,
             category_id=cat.id,
             category_name=cat.name,
+            region_id=resolved_region_id,
+            region_name=resolved_region_name,
             requested_date=clean_date,
             actual_date=clean_date,
             is_fallback=False,
@@ -264,7 +354,12 @@ def read_data_content(
             updated_at=_format_mtime_iso(exact_path),
         )
 
-    fallback = _find_latest_fallback_file(cat.archive_pattern, exact_path.parent, archive_root)
+    fallback = _find_latest_fallback_file(
+        cat.archive_pattern,
+        exact_path.parent,
+        archive_root,
+        region_id=resolved_region_id,
+    )
     if fallback is not None:
         fallback_path, fallback_date = fallback
         return DataContentOut(
@@ -272,6 +367,8 @@ def read_data_content(
             source_name=src.name,
             category_id=cat.id,
             category_name=cat.name,
+            region_id=resolved_region_id,
+            region_name=resolved_region_name,
             requested_date=clean_date,
             actual_date=fallback_date,
             is_fallback=True,
@@ -286,6 +383,8 @@ def read_data_content(
         source_name=src.name,
         category_id=cat.id,
         category_name=cat.name,
+        region_id=resolved_region_id,
+        region_name=resolved_region_name,
         requested_date=clean_date,
         actual_date=None,
         is_fallback=False,
@@ -1235,8 +1334,10 @@ def _atomic_write_text(target_path: Path, content: str) -> None:
         raise
 
 
-def _get_refresh_lock(source_id: str, category_id: str, target_date: str) -> asyncio.Lock:
-    key = (source_id, category_id, target_date)
+def _get_refresh_lock(
+    source_id: str, category_id: str, region_id: str | None, target_date: str
+) -> asyncio.Lock:
+    key = (source_id, category_id, region_id or "", target_date)
     lock = _refresh_locks.get(key)
     if lock is None:
         lock = asyncio.Lock()
@@ -1245,20 +1346,29 @@ def _get_refresh_lock(source_id: str, category_id: str, target_date: str) -> asy
 
 
 async def refresh_data_content(
-    source_id: str, category_id: str, target_date: str
+    source_id: str,
+    category_id: str,
+    target_date: str,
+    region_id: str | None = None,
 ) -> DataContentOut:
     """Fetch fresh data from configured provider, write atomically, and return content."""
     clean_date = validate_date_str(target_date)
     src, cat = _find_source_and_category(source_id, category_id)
-    target_path = resolve_archive_path(cat.archive_pattern, clean_date)
+    region = _resolve_region(src, region_id)
+    resolved_region_id = region.id if region else None
+    resolved_region_name = region.name if region else None
+    target_path = resolve_archive_path(
+        cat.archive_pattern, clean_date, region_id=resolved_region_id
+    )
 
     provider_fn = DATA_PROVIDERS.get(cat.provider)
     if provider_fn is None:
         raise DataProviderError(f"Unknown data provider: {cat.provider}")
 
-    lock = _get_refresh_lock(src.id, cat.id, clean_date)
+    merged_params = {**cat.params, **(region.params if region else {})}
+    lock = _get_refresh_lock(src.id, cat.id, resolved_region_id, clean_date)
     async with lock:
-        content_md = await provider_fn(clean_date, cat.params)
+        content_md = await provider_fn(clean_date, merged_params)
         _atomic_write_text(target_path, content_md)
 
     return DataContentOut(
@@ -1266,6 +1376,8 @@ async def refresh_data_content(
         source_name=src.name,
         category_id=cat.id,
         category_name=cat.name,
+        region_id=resolved_region_id,
+        region_name=resolved_region_name,
         requested_date=clean_date,
         actual_date=clean_date,
         is_fallback=False,

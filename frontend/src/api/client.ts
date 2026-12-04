@@ -72,18 +72,30 @@ export const api = {
     }),
 
   getDataConfig: () => request<DataConfigResponse>("/api/data/config"),
-  getDataContent: (source: string, category: string, date?: string) => {
+  getDataContent: (
+    source: string,
+    category: string,
+    date?: string,
+    region?: string
+  ) => {
     const params = new URLSearchParams({ source, category });
     if (date) params.set("date", date);
+    if (region) params.set("region", region);
     return request<DataContentResponse>(`/api/data/content?${params.toString()}`);
   },
-  refreshDataContent: (sourceId: string, categoryId: string, date?: string) =>
+  refreshDataContent: (
+    sourceId: string,
+    categoryId: string,
+    date?: string,
+    regionId?: string
+  ) =>
     request<DataContentResponse>("/api/data/refresh", {
       method: "POST",
       body: JSON.stringify({
         source_id: sourceId,
         category_id: categoryId,
         ...(date ? { date } : {}),
+        ...(regionId ? { region_id: regionId } : {}),
       }),
     }),
 };

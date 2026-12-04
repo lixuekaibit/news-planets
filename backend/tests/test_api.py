@@ -127,3 +127,95 @@ def test_xdownloader_source_mapping():
     assert resolve_xdownloader_source("https://www.chinanews.com.cn/ty/2026/1.shtml") == "chinanews"
     assert resolve_xdownloader_source("https://news.google.com/rss/articles/abc", "新华社") == "xinhua"
     assert sanitize_filename("GPT-6: 突破/发布?") == "GPT-6_突破_发布"
+
+
+def test_news_read_status_and_ordering(client: TestClient, monkeypatch):
+    login = client.post("/api/auth/login", json={"passcode": "test-secret-passcode"})
+    assert login.status_code == 200
+    assert login.json()["authenticated"] is True
+
+    test_date = "2026-11-29"
+    high_url = "https://example.com/news-planets-read-test-high"
+    low_url = "https://example.com/news-planets-read-test-low"
+    high_hash = compute_url_hash(high_url)
+    low_hash = compute_url_hash(low_url)
+
+    db = SessionLocal()
+    try:
+        planet = db.query(Planet).filter(Planet.slug == "tech-business").first()
+        assert planet is not None
+
+        db.query(NewsItem).filter(NewsItem.url_hash.in_([high_hash, low_hash])).delete(
+            synchronize_session=False
+        )
+        db.commit()
+
+        high_item = NewsItem(
+            planet_id=planet.id,
+            digest_date=test_date,
+            source_name="Test Source",
+            url=high_url,
+            url_hash=high_hash,
+            original_title="High Score Article",
+            title_zh="高分测试新闻",
+            summary_zh="高分摘要",
+            hot_score=99,
+            tags_json=json.dumps(["测试"], ensure_ascii=False),
+            ai_processed=True,
+        )
+        low_item = NewsItem(
+            planet_id=planet.id,
+            digest_date=test_date,
+            source_name="Test Source",
+            url=low_url,
+            url_hash=low_hash,
+            original_title="Low Score Article",
+            title_zh="低分测试新闻",
+            summary_zh="低分摘要",
+            hot_score=50,
+            tags_json=json.dumps(["测试"], ensure_ascii=False),
+            ai_processed=True,
+        )
+        db.add_all([high_item, low_item])
+        db.commit()
+        db.refresh(high_item)
+        db.refresh(low_item)
+        high_id = high_item.id
+        low_id = low_item.id
+    finally:
+        db.close()
+
+    try:
+        before = client.get(f"/api/planets/tech-business/news?date={test_date}")
+        assert before.status_code == 200
+        before_items = before.json()
+        assert [item["id"] for item in before_items] == [high_id, low_id]
+        assert all(item["is_read"] is False for item in before_items)
+
+        async def fake_generate_detailed_markdown(item, planet):
+            return ("# 测试正文", None, False, None)
+
+        monkeypatch.setattr(
+            "app.routers.api.generate_detailed_markdown",
+            fake_generate_detailed_markdown,
+        )
+
+        detail = client.get(f"/api/news/{high_id}/detail")
+        assert detail.status_code == 200
+        assert detail.json()["is_read"] is True
+
+        after = client.get(f"/api/planets/tech-business/news?date={test_date}")
+        assert after.status_code == 200
+        after_items = after.json()
+        assert [item["id"] for item in after_items] == [low_id, high_id]
+        assert after_items[0]["is_read"] is False
+        assert after_items[1]["is_read"] is True
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(NewsItem).filter(NewsItem.url_hash.in_([high_hash, low_hash])).delete(
+                synchronize_session=False
+            )
+            db.commit()
+        finally:
+            db.close()

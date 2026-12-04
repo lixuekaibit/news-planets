@@ -87,6 +87,7 @@ def _serialize_news_item(item: NewsItem, planet: Planet) -> NewsItemOut:
         has_detail_md=bool(item.detail_md),
         content_type=item.content_type or "article",
         has_video=bool(item.video_path and Path(item.video_path).is_file()),
+        is_read=bool(item.is_read),
         published_at=item.published_at,
     )
 
@@ -191,7 +192,7 @@ def list_planet_news(
         db.execute(
             select(NewsItem)
             .where(NewsItem.planet_id == planet.id, NewsItem.digest_date == target_date)
-            .order_by(desc(NewsItem.hot_score), desc(NewsItem.id))
+            .order_by(NewsItem.is_read.asc(), desc(NewsItem.hot_score), desc(NewsItem.id))
         )
         .scalars()
         .all()
@@ -243,6 +244,10 @@ async def get_news_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="News item not found")
 
     item, planet = row
+    if not item.is_read:
+        item.is_read = True
+        db.commit()
+        db.refresh(item)
     try:
         tags = json.loads(item.tags_json) if item.tags_json else []
         if not isinstance(tags, list):
@@ -294,6 +299,7 @@ async def get_news_detail(
             video_url=cached_video_url,
             ai_generated=True,
             cached=True,
+            is_read=bool(item.is_read),
         )
 
     detail_md, md_path, ai_generated, video_path = await generate_detailed_markdown(item, planet)
@@ -328,6 +334,7 @@ async def get_news_detail(
         video_url=video_url,
         ai_generated=ai_generated,
         cached=False,
+        is_read=bool(item.is_read),
     )
 
 

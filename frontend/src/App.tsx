@@ -616,6 +616,12 @@ export default function App() {
     await loadAuth();
   };
 
+  const handleMarkNewsRead = useCallback((itemId: number) => {
+    setPlanetNews((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, is_read: true } : item))
+    );
+  }, []);
+
   if (!auth) {
     return (
       <div className="fixed inset-0 flex items-center justify-center bg-[#04101f] text-xs text-slate-400">
@@ -956,6 +962,7 @@ export default function App() {
           cookieAlerts={cookieAlerts}
           onClose={closeFeed}
           onRefresh={() => handleRefresh(activePlanet?.slug)}
+          onMarkRead={handleMarkNewsRead}
         />
       )}
 

@@ -20,6 +20,8 @@ from app.services.cookie_store import (
     load_httpx_cookies,
     resolve_xdownloader_source,
 )
+from app.services.douyin_cli_client import DouyinComment, fetch_douyin_video_context
+from app.services.douyin_fetcher import is_douyin_url
 from app.services.fetcher import USER_AGENT
 from app.services.instagram_fetcher import fetch_instagram_post_detail, is_instagram_url
 from app.services.source_loader import is_safe_http_url
@@ -1085,6 +1087,16 @@ async def _extract_video_subtitles(item: NewsItem) -> str:
     return subtitle_text
 
 
+def _format_douyin_comments_for_prompt(comments: list[DouyinComment]) -> str:
+    lines: list[str] = []
+    for idx, c in enumerate(comments[:5], start=1):
+        line = f"{idx}. [{c.nickname} | 赞 {c.digg_count}] {c.text}"
+        lines.append(line)
+        for rep in c.replies[:2]:
+            lines.append(f"   - 回复：{rep}")
+    return "\n".join(lines)
+
+
 async def _generate_video_markdown(
     item: NewsItem,
     planet: Planet,
@@ -1092,18 +1104,30 @@ async def _generate_video_markdown(
     video_path = find_existing_video_path(item)
     if not video_path:
         schedule_video_download(item)
-    subtitle_text = await _extract_video_subtitles(item)
+
+    subtitle_text = ""
     post_text = ""
     post_label = "推文完整文案"
-    if is_x_url(item.url):
-        x_detail = await fetch_x_tweet_detail(item.url, item.source_name)
-        if x_detail and x_detail[0]:
-            post_text = x_detail[0].strip()
-    elif is_instagram_url(item.url):
-        ig_detail = await fetch_instagram_post_detail(item.url, item.source_name)
-        if ig_detail and ig_detail[0]:
-            post_text = ig_detail[0].strip()
-            post_label = "帖子完整文案"
+    if is_douyin_url(item.url):
+        douyin_text, douyin_comments = await fetch_douyin_video_context(item.url)
+        if douyin_text:
+            subtitle_text = douyin_text
+        else:
+            subtitle_text = await _extract_video_subtitles(item)
+        if douyin_comments:
+            post_text = _format_douyin_comments_for_prompt(douyin_comments)
+            post_label = "热门评论与作者回复"
+    else:
+        subtitle_text = await _extract_video_subtitles(item)
+        if is_x_url(item.url):
+            x_detail = await fetch_x_tweet_detail(item.url, item.source_name)
+            if x_detail and x_detail[0]:
+                post_text = x_detail[0].strip()
+        elif is_instagram_url(item.url):
+            ig_detail = await fetch_instagram_post_detail(item.url, item.source_name)
+            if ig_detail and ig_detail[0]:
+                post_text = ig_detail[0].strip()
+                post_label = "帖子完整文案"
 
     post_section = f"{post_label}：\n{post_text}\n" if post_text else ""
     prompt = (

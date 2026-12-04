@@ -419,3 +419,151 @@ async def test_douyin_keyword_hotspot_dedup_fallback_and_auth_error(data_env, mo
     monkeypatch.setattr(data_board, "search_videos", auth_fail)
     with pytest.raises(DataProviderError, match="douyin-open-cli auth login"):
         await refresh_data_content("douyin", "ai_coding", "2026-12-04")
+
+
+@pytest.mark.asyncio
+async def test_douyin_hot_board_rep_fallback_and_full_top5_payload(data_env, monkeypatch):
+    hot_payload = {
+        "data": {
+            "word_list": [
+                {"word": "热词1", "hot_value": 500000, "sentence_id": "s1", "word_type": "热"},
+                {"word": "热词2", "hot_value": 400000, "sentence_id": "s2", "word_type": "新"},
+                {"word": "热词3", "hot_value": 300000, "sentence_id": "s3", "word_type": "热"},
+                {"word": "热词4 空格", "hot_value": 200000, "word_type": "热"},
+                {"word": "热词5", "hot_value": 100000, "sentence_id": "s5", "word_type": "热"},
+                {"word": "热词6", "hot_value": 90000, "sentence_id": "s6", "word_type": "热"},
+            ]
+        }
+    }
+
+    class MockResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return hot_payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        return MockResponse()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    search_calls: list[tuple[str, int, int, int]] = []
+
+    def _make_vid(vid_id: str) -> DouyinVideoItem:
+        return DouyinVideoItem(
+            item_id=vid_id,
+            title=f"视频_{vid_id}",
+            nickname="作者",
+            digg_count=1000,
+            create_time=1764800000,
+            duration_ms=30000,
+            link=f"https://www.douyin.com/video/{vid_id}",
+            high_quality_text="文稿",
+        )
+
+    async def fake_search(keyword, publish_time=1, sort_type=1, count=2):
+        search_calls.append((keyword, publish_time, sort_type, count))
+        if keyword == "热词1" and publish_time == 1:
+            return [_make_vid("v1")]
+        if keyword == "热词2" and publish_time == 7:
+            return [_make_vid("v2")]
+        if keyword == "热词3" and publish_time == 0:
+            return [_make_vid("v3")]
+        # 热词4 空格 and 热词5 return empty across all 3 tiers
+        return []
+
+    async def fake_comments(video_id, page_size=5):
+        return 0, []
+
+    monkeypatch.setattr(data_board, "search_videos", fake_search)
+    monkeypatch.setattr(data_board, "fetch_video_comments", fake_comments)
+
+    captured_details: list[dict] = []
+
+    # Wrap _generate_douyin_ai_overview so we still exercise _normalize_douyin_overview_markdown
+    async def fake_run_agy(prompt: str):
+        return (
+            "## 今日趋势速览\n"
+            "1. 趋势一\n\n"
+            "## Top 5 深度解析\n"
+            "1. **热词1**：解析1\n"
+            "2. **热词2**：解析2 [去抖音观看](https://www.douyin.com/video/v2)\n"
+            "3. **热词3**：解析3\n"
+            "4. **热词4 空格**：解析4\n"
+            "5. **热词5**：解析5\n"
+        )
+
+    orig_gen = data_board._generate_douyin_ai_overview
+
+    async def spy_gen(board_title: str, detail_entries: list[dict]):
+        captured_details.extend(detail_entries)
+        return await orig_gen(board_title, detail_entries)
+
+    monkeypatch.setattr(data_board, "_run_agy_markdown", fake_run_agy)
+    monkeypatch.setattr(data_board, "_generate_douyin_ai_overview", spy_gen)
+
+    res = await refresh_data_content("douyin", "hot_board", "2026-12-04")
+
+    # Verify 1-day -> 7-day -> unlimited fallback calls
+    assert ("热词1", 1, 1, 2) in search_calls
+    assert ("热词2", 1, 1, 2) in search_calls
+    assert ("热词2", 7, 0, 2) in search_calls
+    assert ("热词3", 1, 1, 2) in search_calls
+    assert ("热词3", 7, 0, 2) in search_calls
+    assert ("热词3", 0, 0, 2) in search_calls
+    assert ("热词4 空格", 0, 0, 2) in search_calls
+    assert ("热词5", 0, 0, 2) in search_calls
+
+    # Verify all 5 ranks entered detail_payload
+    assert [d["rank"] for d in captured_details] == [1, 2, 3, 4, 5]
+    assert captured_details[0]["link"] == "https://www.douyin.com/video/v1"
+    assert captured_details[0]["hot_url"] == "https://www.douyin.com/hot/s1"
+    assert captured_details[3]["link"] == "https://www.douyin.com/search/%E7%83%AD%E8%AF%8D4%20%E7%A9%BA%E6%A0%BC"
+    assert captured_details[3]["hot_url"] == "https://www.douyin.com/search/%E7%83%AD%E8%AF%8D4%20%E7%A9%BA%E6%A0%BC"
+    assert captured_details[4]["link"] == "https://www.douyin.com/hot/s5"
+
+    # Verify normalization converted ordered list -> ### 1..5 and appended missing links
+    assert "### 1. **热词1**：解析1" in res.content_md
+    assert "### 2. **热词2**：解析2" in res.content_md
+    assert "### 3. **热词3**：解析3" in res.content_md
+    assert "### 4. **热词4 空格**：解析4" in res.content_md
+    assert "### 5. **热词5**：解析5" in res.content_md
+    assert "[去抖音观看](https://www.douyin.com/video/v1)" in res.content_md
+    assert res.content_md.count("https://www.douyin.com/video/v2") == 1
+    assert "[去抖音观看](https://www.douyin.com/video/v3)" in res.content_md
+    assert "[查看抖音热搜](https://www.douyin.com/search/%E7%83%AD%E8%AF%8D4%20%E7%A9%BA%E6%A0%BC)" in res.content_md
+    assert "[查看抖音热搜](https://www.douyin.com/hot/s5)" in res.content_md
+    # Ordered list in "## 今日趋势速览" remains untouched
+    assert "## 今日趋势速览\n1. 趋势一" in res.content_md
+
+
+def test_normalize_douyin_overview_markdown_and_fallback():
+    entries = [
+        {"rank": 1, "link": "https://www.douyin.com/video/1", "hot_url": "https://www.douyin.com/hot/s1"},
+        {"rank": 2, "link": "https://www.douyin.com/hot/s2", "hot_url": "https://www.douyin.com/hot/s2"},
+    ]
+    raw = (
+        "## 今日趋势速览\n"
+        "1. 保持原样\n\n"
+        "## Top 5 深度解析\n"
+        "1. 第一条\n"
+        "补充说明\n"
+        "2. 第二条\n"
+    )
+    normalized = data_board._normalize_douyin_overview_markdown(raw, entries)
+    assert "## 今日趋势速览\n1. 保持原样" in normalized
+    assert "### 1. 第一条\n补充说明\n[去抖音观看](https://www.douyin.com/video/1)" in normalized
+    assert "### 2. 第二条\n[查看抖音热搜](https://www.douyin.com/hot/s2)" in normalized
+
+    # Fallback overview never returns empty string when items are non-empty, even if all videos are None
+    fb = data_board._build_douyin_fallback_overview(
+        [
+            ("热词A", None, "https://www.douyin.com/hot/a"),
+            ("热词B", None, "https://www.douyin.com/hot/b"),
+        ]
+    )
+    assert "### 1. 热词A" in fb
+    assert "[查看抖音热搜](https://www.douyin.com/hot/a)" in fb
+    assert "### 2. 热词B" in fb
+    assert "[查看抖音热搜](https://www.douyin.com/hot/b)" in fb

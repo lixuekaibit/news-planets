@@ -237,15 +237,29 @@ def test_data_board_api_endpoints_and_auth(client: TestClient, data_env, monkeyp
     planets_res = client.get("/api/planets", headers=headers)
     assert planets_res.status_code == 200
     data_planet = next(p for p in planets_res.json() if p["slug"] == "data")
-    assert data_planet["source_names"] == ["斗鱼", "抖音热点"]
-    assert data_planet["news_count"] == 9
+    assert data_planet["source_names"] == ["斗鱼", "抖音热点", "YouTube 热门"]
+    assert data_planet["news_count"] == 15
 
     # Config endpoint
     cfg_res = client.get("/api/data/config", headers=headers)
     assert cfg_res.status_code == 200
     sources_json = cfg_res.json()["sources"]
-    assert [s["id"] for s in sources_json] == ["douyu", "douyin"]
+    assert [s["id"] for s in sources_json] == ["douyu", "douyin", "youtube"]
+    assert sources_json[0]["regions"] == []
+    assert sources_json[1]["regions"] == []
+    assert sources_json[2]["regions"] == [
+        {"id": "zh_global", "name": "全球华语"},
+        {"id": "us", "name": "美国"},
+    ]
     assert len(sources_json[1]["categories"]) == 6
+    assert [c["id"] for c in sources_json[2]["categories"]] == [
+        "film_animation",
+        "people_blogs",
+        "news_politics",
+        "entertainment",
+        "science_tech",
+        "howto_style",
+    ]
 
     # Unknown source/category returns 404
     not_found = client.get(
@@ -567,3 +581,718 @@ def test_normalize_douyin_overview_markdown_and_fallback():
     assert "[查看抖音热搜](https://www.douyin.com/hot/a)" in fb
     assert "### 2. 热词B" in fb
     assert "[查看抖音热搜](https://www.douyin.com/hot/b)" in fb
+
+
+def test_youtube_format_helpers():
+    assert data_board._format_iso8601_duration("PT1H2M3S") == "1:02:03"
+    assert data_board._format_iso8601_duration("PT12M5S") == "12:05"
+    assert data_board._format_iso8601_duration("PT45S") == "0:45"
+    assert data_board._format_iso8601_duration("P1DT2H3M4S") == "26:03:04"
+    assert data_board._format_iso8601_duration("") == "-"
+    assert data_board._format_iso8601_duration("PT") == "-"
+    assert data_board._format_iso8601_duration("invalid") == "-"
+
+    formatted_dt = data_board._format_iso_datetime("2026-12-04T10:30:00Z")
+    assert len(formatted_dt) == 16
+    assert formatted_dt[4] == "-" and formatted_dt[10] == " "
+    assert data_board._format_iso_datetime("") == "-"
+    assert data_board._format_iso_datetime("not-a-date") == "-"
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_missing_api_key(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "   ")
+    with pytest.raises(DataProviderError, match="YOUTUBE_API_KEY"):
+        await data_board.fetch_youtube_most_popular("2026-12-04", {})
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_dedup_sort_and_format(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    search_queries: list[dict] = []
+    videos_queries: list[dict] = []
+
+    search_payloads = {
+        "TW": {
+            "items": [
+                {"id": {"kind": "youtube#video", "videoId": "vid_shared"}},
+                {"id": {"kind": "youtube#video", "videoId": "vid_tw"}},
+            ]
+        },
+        "HK": {
+            "items": [
+                {"id": {"kind": "youtube#video", "videoId": "vid_shared"}},
+            ]
+        },
+        "SG": {
+            "items": [
+                {"id": {"kind": "youtube#video", "videoId": "vid_sg"}},
+            ]
+        },
+    }
+
+    videos_by_id = {
+        "vid_shared": {
+            "id": "vid_shared",
+            "snippet": {
+                "title": "Shared|Video",
+                "channelTitle": "Channel|One",
+                "publishedAt": "2026-12-04T08:15:00Z",
+                "defaultAudioLanguage": "zh-TW",
+            },
+            "statistics": {"viewCount": "25000", "likeCount": "900"},
+            "contentDetails": {"duration": "PT1H2M3S"},
+        },
+        "vid_tw": {
+            "id": "vid_tw",
+            "snippet": {
+                "title": "TW Top Video",
+                "channelTitle": "TW Channel",
+                "publishedAt": "2026-12-04T09:00:00Z",
+                "defaultAudioLanguage": "zh-Hant",
+            },
+            "statistics": {"viewCount": "50000", "likeCount": "2000"},
+            "contentDetails": {"duration": "PT12M5S"},
+        },
+        "vid_sg": {
+            "id": "vid_sg",
+            "snippet": {
+                "title": "SG Short",
+                "channelTitle": "SG Channel",
+                "publishedAt": "2026-12-04T10:00:00Z",
+                "defaultLanguage": "zh",
+            },
+            "statistics": {"viewCount": "8000", "likeCount": "300"},
+            "contentDetails": {"duration": "PT45S"},
+        },
+    }
+
+    class MockResponse:
+        def __init__(self, payload: dict, status_code: int = 200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            search_queries.append(query)
+            return MockResponse(search_payloads[query["regionCode"]])
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        videos_queries.append(query)
+        req_ids = [vid for vid in str(query.get("id") or "").split(",") if vid]
+        return MockResponse({"items": [videos_by_id[vid] for vid in req_ids if vid in videos_by_id]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    res = await refresh_data_content("youtube", "film_animation", "2026-12-04")
+    assert res.exists is True
+    assert len(search_queries) == 3
+    assert all(q["part"] == "id" for q in search_queries)
+    assert all(q["type"] == "video" for q in search_queries)
+    assert all(q["order"] == "viewCount" for q in search_queries)
+    assert all(str(q["publishedAfter"]).endswith("Z") for q in search_queries)
+    assert all(q["videoCategoryId"] == "1" for q in search_queries)
+    assert all(q["relevanceLanguage"] == "zh" for q in search_queries)
+    assert all(q["q"] == "的|了|在|是|你|我|這|個" for q in search_queries)
+
+    assert len(videos_queries) == 1
+    assert videos_queries[0]["part"] == "snippet,statistics,contentDetails"
+    assert videos_queries[0]["id"] == "vid_shared,vid_tw,vid_sg"
+
+    md = res.content_md
+    assert "# YouTube 近 24 小时热门 · 全球华语 · 电影与动画（2026-12-04）" in md
+    assert "数据来源：YouTube Data API v3 (24小时新发按播放量排序) | 覆盖地区：TW/HK/SG | 收录条数：3 | 语言过滤：中文" in md
+    assert "| 排名 | 视频标题 | 频道 | 地区 | 播放量 | 点赞 | 时长 | 发布时间 |" in md
+    assert "**TW Top Video** [观看](https://www.youtube.com/watch?v=vid_tw)" in md
+    assert "**Shared\\|Video** [观看](https://www.youtube.com/watch?v=vid_shared)" in md
+    assert "| Channel\\|One | TW/HK | 2.5w | 900 | 1:02:03 |" in md
+    assert "| SG Channel | SG | 8,000 | 300 | 0:45 |" in md
+
+    # Verify view_count descending order: vid_tw (50k) -> vid_shared (25k) -> vid_sg (8k)
+    assert md.index("vid_tw") < md.index("vid_shared") < md.index("vid_sg")
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_partial_region_404_and_empty(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+
+    class MockResponse:
+        def __init__(self, status_code: int, payload: dict | None = None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                req = httpx.Request("GET", "https://www.googleapis.com/youtube/v3/search")
+                resp = httpx.Response(self.status_code, request=req)
+                raise httpx.HTTPStatusError("err", request=req, response=resp)
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            region = query.get("regionCode")
+            if region == "TW":
+                return MockResponse(404)
+            if region == "HK":
+                return MockResponse(200, {"items": []})
+            return MockResponse(200, {"items": [{"id": {"videoId": "vid_sg_only"}}]})
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        assert query.get("id") == "vid_sg_only"
+        return MockResponse(
+            200,
+            {
+                "items": [
+                    {
+                        "id": "vid_sg_only",
+                        "snippet": {
+                            "title": "SG Only",
+                            "channelTitle": "SG Chan",
+                            "publishedAt": "2026-12-04T10:30:00Z",
+                        },
+                        "statistics": {"viewCount": "1200", "likeCount": "50"},
+                        "contentDetails": {"duration": "P1DT2H3M4S"},
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {"regions": ["TW", "HK", "SG"], "region_label": "全球华语", "category_id": "28"},
+    )
+    assert "已跳过地区：TW, HK" in md
+    assert "覆盖地区：SG" in md
+    assert "26:03:04" in md
+    assert "**SG Only** [观看](https://www.youtube.com/watch?v=vid_sg_only)" in md
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_all_regions_fail(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    call_count = 0
+
+    class MockResponse:
+        status_code = 403
+        text = "quotaExceeded"
+
+        def raise_for_status(self):
+            req = httpx.Request("GET", "https://www.googleapis.com/youtube/v3/search")
+            resp = httpx.Response(403, text=self.text, request=req)
+            raise httpx.HTTPStatusError("forbidden", request=req, response=resp)
+
+    async def fake_get(self, url, params=None, headers=None):
+        nonlocal call_count
+        call_count += 1
+        return MockResponse()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    with pytest.raises(DataProviderError, match="quotaExceeded"):
+        await data_board.fetch_youtube_most_popular("2026-12-04", {"regions": ["TW", "HK"]})
+
+    # Fatal auth/quota error must not trigger fallback_window_hours retry
+    assert call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_omits_category_id_when_unset(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    search_queries: list[dict] = []
+    videos_queries: list[dict] = []
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            search_queries.append(query)
+            return MockResponse({"items": [{"id": {"videoId": "us_vid_1"}}]})
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        videos_queries.append(query)
+        return MockResponse(
+            {
+                "items": [
+                    {
+                        "id": "us_vid_1",
+                        "snippet": {
+                            "title": "US Viral",
+                            "channelTitle": "US Creator",
+                            "publishedAt": "2026-12-04T05:00:00Z",
+                        },
+                        "statistics": {"viewCount": "999999", "likeCount": "12345"},
+                        "contentDetails": {"duration": "PT5M10S"},
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {"regions": ["US"], "region_label": "美国", "category_label": "全部分类"},
+    )
+    assert len(search_queries) == 1
+    assert search_queries[0]["regionCode"] == "US"
+    assert search_queries[0]["type"] == "video"
+    assert search_queries[0]["order"] == "viewCount"
+    assert "publishedAfter" in search_queries[0]
+    assert "videoCategoryId" not in search_queries[0]
+    assert "relevanceLanguage" not in search_queries[0]
+    assert len(videos_queries) == 1
+    assert videos_queries[0]["id"] == "us_vid_1"
+    assert "全部分类" in md
+    assert "**US Viral** [观看](https://www.youtube.com/watch?v=us_vid_1)" in md
+
+
+@pytest.mark.asyncio
+async def test_youtube_most_popular_fallback_window_and_batch_hydration(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    search_queries: list[dict] = []
+    videos_batches: list[list[str]] = []
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            search_queries.append(query)
+            # First 2 calls (24h window for TW & HK) return empty; retry (72h) returns 55 unique IDs
+            if len(search_queries) <= 2:
+                return MockResponse({"items": []})
+            region = query["regionCode"]
+            if region == "TW":
+                ids = [f"vid_{i:02d}" for i in range(30)]
+            else:
+                ids = [f"vid_{i:02d}" for i in range(25, 55)]
+            return MockResponse({"items": [{"id": {"videoId": vid}} for vid in ids]})
+
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        batch_ids = [vid for vid in str(query.get("id") or "").split(",") if vid]
+        videos_batches.append(batch_ids)
+        return MockResponse(
+            {
+                "items": [
+                    {
+                        "id": vid,
+                        "snippet": {
+                            "title": f"Title {vid}",
+                            "channelTitle": "Chan",
+                            "publishedAt": "2026-12-03T12:00:00Z",
+                        },
+                        "statistics": {"viewCount": str(1000 + int(vid.split("_")[1])), "likeCount": "10"},
+                        "contentDetails": {"duration": "PT2M0S"},
+                    }
+                    for vid in batch_ids
+                ]
+            }
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {
+            "regions": ["TW", "HK"],
+            "region_label": "全球华语",
+            "category_label": "科学与技术",
+            "window_hours": 24,
+            "fallback_window_hours": 72,
+            "top_n": 30,
+        },
+    )
+
+    # 2 calls for initial 24h window + 2 calls for 72h fallback window
+    assert len(search_queries) == 4
+    assert search_queries[2]["publishedAfter"] < search_queries[0]["publishedAfter"]
+
+    # 55 unique IDs hydrated in 2 batches: 50 + 5
+    assert [len(b) for b in videos_batches] == [50, 5]
+
+    assert "# YouTube 近 72 小时热门 · 全球华语 · 科学与技术（2026-12-04）" in md
+    assert "已自动放宽至近 72 小时" in md
+    assert "覆盖地区：TW/HK | 收录条数：30" in md
+    # Highest viewCount (vid_54 -> 1054) comes first
+    assert md.index("vid_54") < md.index("vid_53")
+
+
+@pytest.mark.asyncio
+async def test_youtube_region_switching_and_isolation(client: TestClient, data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    monkeypatch.setattr(settings, "ai_enabled", False)
+    search_queries: list[dict] = []
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            search_queries.append(query)
+            region = query.get("regionCode")
+            return MockResponse({"items": [{"id": {"videoId": f"vid_{region}"}}]})
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        req_ids = [vid for vid in str(query.get("id") or "").split(",") if vid]
+        items = []
+        for vid in req_ids:
+            region = vid.removeprefix("vid_")
+            items.append(
+                {
+                    "id": vid,
+                    "snippet": {
+                        "title": f"{region} Video",
+                        "channelTitle": f"{region} Channel",
+                        "publishedAt": "2026-12-04T08:00:00Z",
+                        "defaultAudioLanguage": "zh" if region in ("TW", "HK", "SG") else "en",
+                    },
+                    "statistics": {"viewCount": "10000", "likeCount": "100"},
+                    "contentDetails": {"duration": "PT3M20S"},
+                }
+            )
+        return MockResponse({"items": items})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    viewer_headers = {"X-Access-Token": "test-secret-passcode"}
+    admin_headers = {"X-Admin-Key": "test-admin-key"}
+
+    # Omitted region defaults to zh_global (TW, HK, SG)
+    default_refresh = client.post(
+        "/api/data/refresh",
+        json={"source_id": "youtube", "category_id": "people_blogs", "date": "2026-12-04"},
+        headers=admin_headers,
+    )
+    assert default_refresh.status_code == 200
+    default_body = default_refresh.json()
+    assert default_body["region_id"] == "zh_global"
+    assert default_body["region_name"] == "全球华语"
+    assert [q["regionCode"] for q in search_queries] == ["TW", "HK", "SG"]
+    assert all(q["videoCategoryId"] == "22" for q in search_queries)
+    assert all(q["relevanceLanguage"] == "zh" for q in search_queries)
+    assert (data_env / "youtube" / "most_popular_2026-12-04_zh_global_people_blogs.md").is_file()
+
+    # Switching to region="us" uses US params and writes a separate archive file
+    search_queries.clear()
+    us_refresh = client.post(
+        "/api/data/refresh",
+        json={
+            "source_id": "youtube",
+            "category_id": "people_blogs",
+            "region_id": "us",
+            "date": "2026-12-04",
+        },
+        headers=admin_headers,
+    )
+    assert us_refresh.status_code == 200
+    us_body = us_refresh.json()
+    assert us_body["region_id"] == "us"
+    assert us_body["region_name"] == "美国"
+    assert [q["regionCode"] for q in search_queries] == ["US"]
+    assert search_queries[0]["videoCategoryId"] == "22"
+    assert search_queries[0]["relevanceLanguage"] == "en"
+    assert (data_env / "youtube" / "most_popular_2026-12-04_us_people_blogs.md").is_file()
+
+    # Reading content with omitted region returns zh_global, while ?region=us returns US
+    zh_read = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert zh_read.status_code == 200
+    assert zh_read.json()["region_id"] == "zh_global"
+    assert "TW Video" in zh_read.json()["content_md"]
+
+    us_read = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&region=us&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert us_read.status_code == 200
+    assert us_read.json()["region_id"] == "us"
+    assert "US Video" in us_read.json()["content_md"]
+
+    # Invalid region returns 404
+    bad_region_get = client.get(
+        "/api/data/content?source=youtube&category=people_blogs&region=invalid_region&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert bad_region_get.status_code == 404
+
+    bad_region_post = client.post(
+        "/api/data/refresh",
+        json={
+            "source_id": "youtube",
+            "category_id": "people_blogs",
+            "region_id": "invalid_region",
+            "date": "2026-12-04",
+        },
+        headers=admin_headers,
+    )
+    assert bad_region_post.status_code == 404
+
+    # Sources without regions (douyu, douyin) remain backward-compatible and reject unknown regions
+    douyu_read = client.get(
+        "/api/data/content?source=douyu&category=daily&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert douyu_read.status_code == 200
+    assert douyu_read.json()["region_id"] is None
+    assert douyu_read.json()["region_name"] is None
+
+    douyin_bad_region = client.get(
+        "/api/data/content?source=douyin&category=hot_board&region=us&date=2026-12-04",
+        headers=viewer_headers,
+    )
+    assert douyin_bad_region.status_code == 404
+
+
+def test_matches_youtube_language():
+    # zh filter
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "zh-TW", "title": "Vlog"}, "zh") is True
+    assert data_board._matches_youtube_language({"defaultLanguage": "zh-CN", "title": "Test"}, "zh") is True
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "id", "title": "中文标题"}, "zh") is False
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "ja", "title": "漢字"}, "zh") is False
+    assert data_board._matches_youtube_language({"title": "最新 AI 工具评测"}, "zh") is True
+    assert data_board._matches_youtube_language({"title": "東京の最新ニュース"}, "zh") is False
+    assert data_board._matches_youtube_language({"title": "서울 브이로그"}, "zh") is False
+    assert data_board._matches_youtube_language({"title": "Indonesian Vlog 2026"}, "zh") is False
+
+    # en filter
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "en-US", "title": "123"}, "en") is True
+    assert data_board._matches_youtube_language({"defaultLanguage": "en", "title": "Review"}, "en") is True
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "es", "title": "English Title"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "OpenAI Releases New Model"}, "en") is True
+    assert data_board._matches_youtube_language({"title": "OpenAI 发布新模型"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "Tokyo アニメ Review"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "K-Pop 서울 Live"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "News Привет"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "News مرحبا"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "News नमस्ते"}, "en") is False
+    assert data_board._matches_youtube_language({"title": "123456"}, "en") is False
+
+    # empty filter accepts all
+    assert data_board._matches_youtube_language({"defaultAudioLanguage": "id", "title": "Berita"}, "") is True
+
+
+@pytest.mark.asyncio
+async def test_youtube_search_query_language_filter_and_fallback(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    search_queries: list[dict] = []
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        query = dict(params or {})
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            search_queries.append(query)
+            if len(search_queries) == 1:
+                return MockResponse({"items": [{"id": {"videoId": "vid_id_only"}}]})
+            return MockResponse(
+                {
+                    "items": [
+                        {"id": {"videoId": "vid_id_only"}},
+                        {"id": {"videoId": "vid_zh_ok"}},
+                        {"id": {"videoId": "vid_ja_bad"}},
+                    ]
+                }
+            )
+
+        assert url == "https://www.googleapis.com/youtube/v3/videos"
+        req_ids = [vid for vid in str(query.get("id") or "").split(",") if vid]
+        catalog = {
+            "vid_id_only": {
+                "id": "vid_id_only",
+                "snippet": {
+                    "title": "Berita Terbaru Hari Ini",
+                    "channelTitle": "ID News",
+                    "publishedAt": "2026-12-04T08:00:00Z",
+                    "defaultAudioLanguage": "id",
+                },
+                "statistics": {"viewCount": "99999", "likeCount": "500"},
+                "contentDetails": {"duration": "PT4M0S"},
+            },
+            "vid_ja_bad": {
+                "id": "vid_ja_bad",
+                "snippet": {
+                    "title": "日本のニュース",
+                    "channelTitle": "JP News",
+                    "publishedAt": "2026-12-03T08:00:00Z",
+                },
+                "statistics": {"viewCount": "88888", "likeCount": "400"},
+                "contentDetails": {"duration": "PT3M0S"},
+            },
+            "vid_zh_ok": {
+                "id": "vid_zh_ok",
+                "snippet": {
+                    "title": "台湾新闻焦点解析",
+                    "channelTitle": "TW News",
+                    "publishedAt": "2026-12-03T09:00:00Z",
+                },
+                "statistics": {"viewCount": "12000", "likeCount": "300"},
+                "contentDetails": {"duration": "PT6M30S"},
+            },
+        }
+        return MockResponse({"items": [catalog[vid] for vid in req_ids if vid in catalog]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {
+            "regions": ["TW"],
+            "region_label": "全球华语",
+            "category_label": "新闻与政治",
+            "search_query": "的|了|在",
+            "language_filter": "zh",
+            "window_hours": 24,
+            "fallback_window_hours": 72,
+        },
+    )
+
+    assert len(search_queries) == 2
+    assert search_queries[0]["q"] == "的|了|在"
+    assert search_queries[1]["q"] == "的|了|在"
+    assert "已自动放宽至近 72 小时" in md
+    assert "语言过滤：中文" in md
+    assert "vid_zh_ok" in md
+    assert "vid_id_only" not in md
+    assert "vid_ja_bad" not in md
+
+
+@pytest.mark.asyncio
+async def test_youtube_translate_titles_and_graceful_fallback(data_env, monkeypatch):
+    monkeypatch.setattr(settings, "youtube_api_key", "test-yt-key")
+    monkeypatch.setattr(settings, "ai_enabled", True)
+
+    class MockResponse:
+        def __init__(self, payload: dict):
+            self.status_code = 200
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    async def fake_get(self, url, params=None, headers=None):
+        if url == "https://www.googleapis.com/youtube/v3/search":
+            return MockResponse(
+                {
+                    "items": [
+                        {"id": {"videoId": "us_1"}},
+                        {"id": {"videoId": "us_2"}},
+                    ]
+                }
+            )
+        return MockResponse(
+            {
+                "items": [
+                    {
+                        "id": "us_1",
+                        "snippet": {
+                            "title": "Building AI Agents in 2026",
+                            "channelTitle": "TechLab",
+                            "publishedAt": "2026-12-04T07:00:00Z",
+                            "defaultAudioLanguage": "en",
+                        },
+                        "statistics": {"viewCount": "50000", "likeCount": "1200"},
+                        "contentDetails": {"duration": "PT10M0S"},
+                    },
+                    {
+                        "id": "us_2",
+                        "snippet": {
+                            "title": "Same Title",
+                            "channelTitle": "Chan2",
+                            "publishedAt": "2026-12-04T06:00:00Z",
+                            "defaultAudioLanguage": "en-US",
+                        },
+                        "statistics": {"viewCount": "20000", "likeCount": "500"},
+                        "contentDetails": {"duration": "PT5M0S"},
+                    },
+                ]
+            }
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    async def fake_agy(prompt: str, timeout_seconds: int | None = None):
+        return '```json\n{"translations": [{"id": "us_1", "title_zh": "2026年构建AI智能体"}, {"id": "us_2", "title_zh": "Same Title"}]}\n```'
+
+    monkeypatch.setattr(data_board, "_run_agy_markdown", fake_agy)
+
+    md = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {
+            "regions": ["US"],
+            "region_label": "美国",
+            "category_label": "科学与技术",
+            "language_filter": "en",
+            "translate_titles": True,
+        },
+    )
+    assert "语言过滤：英文" in md
+    assert "**2026年构建AI智能体** / Building AI Agents in 2026 [观看](https://www.youtube.com/watch?v=us_1)" in md
+    assert "**Same Title** [观看](https://www.youtube.com/watch?v=us_2)" in md
+
+    # Graceful fallback when _run_agy_markdown returns None or invalid JSON
+    async def fake_agy_none(prompt: str, timeout_seconds: int | None = None):
+        return None
+
+    monkeypatch.setattr(data_board, "_run_agy_markdown", fake_agy_none)
+    md_fallback = await data_board.fetch_youtube_most_popular(
+        "2026-12-04",
+        {
+            "regions": ["US"],
+            "region_label": "美国",
+            "category_label": "科学与技术",
+            "language_filter": "en",
+            "translate_titles": True,
+        },
+    )
+    assert "**Building AI Agents in 2026** [观看](https://www.youtube.com/watch?v=us_1)" in md_fallback
+    assert "**Same Title** [观看](https://www.youtube.com/watch?v=us_2)" in md_fallback

@@ -5,6 +5,7 @@ import {
   Database,
   FolderArchive,
   History,
+  MapPin,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ export function DataBoardFeed({
   const [sources, setSources] = useState<DataSourceConfig[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
+  const [selectedRegionId, setSelectedRegionId] = useState<string>("");
 
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [configError, setConfigError] = useState("");
@@ -64,11 +66,18 @@ export function DataBoardFeed({
             }
             return nextSource.categories[0]?.id ?? "";
           });
+          setSelectedRegionId((prevReg) => {
+            if (nextSource.regions?.some((r) => r.id === prevReg)) {
+              return prevReg;
+            }
+            return nextSource.regions?.[0]?.id ?? "";
+          });
           return nextSource.id;
         });
       } else {
         setSelectedSourceId("");
         setSelectedCategoryId("");
+        setSelectedRegionId("");
       }
     } catch (err) {
       setConfigError(
@@ -87,7 +96,12 @@ export function DataBoardFeed({
   }, [open, sources.length, loadConfig]);
 
   const loadContent = useCallback(
-    async (sourceId: string, categoryId: string, date: string) => {
+    async (
+      sourceId: string,
+      categoryId: string,
+      date: string,
+      regionId?: string
+    ) => {
       if (!sourceId || !categoryId) return;
       setLoadingContent(true);
       setContentError("");
@@ -95,7 +109,8 @@ export function DataBoardFeed({
         const res = await api.getDataContent(
           sourceId,
           categoryId,
-          date || undefined
+          date || undefined,
+          regionId || undefined
         );
         setContent(res);
       } catch (err) {
@@ -120,7 +135,8 @@ export function DataBoardFeed({
       .getDataContent(
         selectedSourceId,
         selectedCategoryId,
-        activeDate || undefined
+        activeDate || undefined,
+        selectedRegionId || undefined
       )
       .then((res) => {
         if (!cancelled) {
@@ -144,12 +160,18 @@ export function DataBoardFeed({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedSourceId, selectedCategoryId, activeDate]);
+  }, [open, selectedSourceId, selectedCategoryId, activeDate, selectedRegionId]);
 
   const handleSelectSource = (source: DataSourceConfig) => {
     if (source.id === selectedSourceId) return;
     setSelectedSourceId(source.id);
     setSelectedCategoryId(source.categories[0]?.id ?? "");
+    setSelectedRegionId((prevReg) => {
+      if (source.regions?.some((r) => r.id === prevReg)) {
+        return prevReg;
+      }
+      return source.regions?.[0]?.id ?? "";
+    });
   };
 
   const handleRefresh = async () => {
@@ -160,12 +182,14 @@ export function DataBoardFeed({
       const res = await api.refreshDataContent(
         selectedSourceId,
         selectedCategoryId,
-        activeDate || undefined
+        activeDate || undefined,
+        selectedRegionId || undefined
       );
       setContent(res);
-      onToast?.(
-        `已刷新 ${res.source_name} · ${res.category_name}`
-      );
+      const label = [res.source_name, res.region_name, res.category_name]
+        .filter(Boolean)
+        .join(" · ");
+      onToast?.(`已刷新 ${label}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "刷新榜单失败";
       setContentError(msg);
@@ -265,33 +289,69 @@ export function DataBoardFeed({
             </div>
 
             {/* Level 2: Categories under Selected Source */}
-            {activeSource && activeSource.categories.length > 0 && (
-              <div
-                role="tablist"
-                aria-label="数据展示类别"
-                className="flex flex-wrap items-center gap-1.5 pl-0.5"
-              >
-                {activeSource.categories.map((cat) => {
-                  const isActive = cat.id === selectedCategoryId;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      onClick={() => setSelectedCategoryId(cat.id)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                        isActive
-                          ? "bg-white/15 text-[#a6eef7] border border-[#79dce8]/40"
-                          : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.06] border border-transparent"
-                      }`}
+            {activeSource &&
+              (activeSource.categories.length > 0 ||
+                (activeSource.regions && activeSource.regions.length > 0)) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pl-0.5">
+                  {activeSource.categories.length > 0 && (
+                    <div
+                      role="tablist"
+                      aria-label="数据展示类别"
+                      className="flex flex-wrap items-center gap-1.5"
                     >
-                      {cat.name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+                      {activeSource.categories.map((cat) => {
+                        const isActive = cat.id === selectedCategoryId;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => setSelectedCategoryId(cat.id)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                              isActive
+                                ? "bg-white/15 text-[#a6eef7] border border-[#79dce8]/40"
+                                : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.06] border border-transparent"
+                            }`}
+                          >
+                            {cat.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {activeSource.regions && activeSource.regions.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label="地区定位"
+                      className="inline-flex items-center gap-1 rounded-full border border-white/12 bg-white/[0.05] px-2 py-0.5"
+                    >
+                      <MapPin className="h-3 w-3 text-[#79dce8] shrink-0" />
+                      <div className="flex items-center gap-0.5">
+                        {activeSource.regions.map((region) => {
+                          const isActive = region.id === selectedRegionId;
+                          return (
+                            <button
+                              key={region.id}
+                              type="button"
+                              aria-pressed={isActive}
+                              onClick={() => setSelectedRegionId(region.id)}
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                                isActive
+                                  ? "bg-[#79dce8]/20 text-[#a6eef7] border border-[#79dce8]/45"
+                                  : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.06] border border-transparent"
+                              }`}
+                            >
+                              {region.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
         )}
 
@@ -323,7 +383,12 @@ export function DataBoardFeed({
               <button
                 type="button"
                 onClick={() =>
-                  loadContent(selectedSourceId, selectedCategoryId, activeDate)
+                  loadContent(
+                    selectedSourceId,
+                    selectedCategoryId,
+                    activeDate,
+                    selectedRegionId
+                  )
                 }
                 className="mt-4 rounded-full bg-white/12 hover:bg-white/20 px-4 py-2 text-xs text-white transition cursor-pointer"
               >
@@ -387,8 +452,14 @@ export function DataBoardFeed({
                 <div className="py-14 flex flex-col items-center justify-center text-center">
                   <Database className="h-9 w-9 text-slate-500" />
                   <p className="mt-3 text-sm text-slate-300">
-                    {content.source_name} · {content.category_name}（
-                    {content.requested_date}）暂无归档数据
+                    {[
+                      content.source_name,
+                      content.region_name,
+                      content.category_name,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    （{content.requested_date}）暂无归档数据
                   </p>
                   <button
                     type="button"

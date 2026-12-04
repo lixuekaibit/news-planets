@@ -541,11 +541,12 @@ def get_data_board_config() -> DataConfigOut:
 def get_data_board_content(
     source: str = Query(..., min_length=1, max_length=64),
     category: str = Query(..., min_length=1, max_length=64),
+    region: str | None = Query(default=None, max_length=64),
     date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
 ) -> DataContentOut:
     target_date = date or current_digest_date()
     try:
-        return read_data_content(source, category, target_date)
+        return read_data_content(source, category, target_date, region_id=region)
     except DataTabNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:
@@ -556,7 +557,12 @@ def get_data_board_content(
 async def refresh_data_board_content(payload: DataRefreshRequest) -> DataContentOut:
     target_date = payload.date or current_digest_date()
     try:
-        return await refresh_data_content(payload.source_id, payload.category_id, target_date)
+        return await refresh_data_content(
+            payload.source_id,
+            payload.category_id,
+            target_date,
+            region_id=payload.region_id,
+        )
     except DataTabNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:

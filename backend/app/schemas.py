@@ -102,6 +102,11 @@ class RefreshResponse(BaseModel):
     run: FetchRunOut | None = None
 
 
+class DataRegionOut(BaseModel):
+    id: str
+    name: str
+
+
 class DataCategoryOut(BaseModel):
     id: str
     name: str
@@ -111,6 +116,7 @@ class DataSourceOut(BaseModel):
     id: str
     name: str
     description: str = ""
+    regions: list[DataRegionOut] = Field(default_factory=list)
     categories: list[DataCategoryOut] = Field(default_factory=list)
 
 
@@ -123,6 +129,8 @@ class DataContentOut(BaseModel):
     source_name: str
     category_id: str
     category_name: str
+    region_id: str | None = None
+    region_name: str | None = None
     requested_date: str
     actual_date: str | None = None
     is_fallback: bool = False
@@ -135,4 +143,5 @@ class DataContentOut(BaseModel):
 class DataRefreshRequest(BaseModel):
     source_id: str = Field(..., min_length=1, max_length=64)
     category_id: str = Field(..., min_length=1, max_length=64)
+    region_id: str | None = Field(default=None, max_length=64)
     date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")

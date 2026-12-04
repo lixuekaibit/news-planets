@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     video_range_chunk_bytes: int = 4 * 1024 * 1024
     douyin_playwright_timeout_seconds: int = 35
     douyin_playwright_headless: bool = True
+    douyin_cli_bin: str = "douyin-open-cli"
+    douyin_cli_timeout_seconds: int = 25
     x_rss_bridge_base: str = ""
     frontend_dist_path: str = str(PROJECT_ROOT / "frontend" / "dist")
     md_archive_dir: str = "/Users/lixuekaibit/workspace/res"

@@ -779,10 +779,12 @@ def _extract_markdown_from_agy(stdout_text: str) -> str:
     return text
 
 
-async def _run_agy_markdown(prompt: str) -> str | None:
+async def _run_agy_markdown(prompt: str, timeout_seconds: int | None = None) -> str | None:
     agy_executable = shutil.which(settings.agy_bin)
     if not settings.ai_enabled or not agy_executable:
         return None
+
+    effective_timeout = timeout_seconds if timeout_seconds is not None else settings.agy_timeout_seconds
 
     try:
         with tempfile.TemporaryDirectory(prefix="news_planets_md_") as tmp_dir:
@@ -795,7 +797,7 @@ async def _run_agy_markdown(prompt: str) -> str | None:
                 "--effort",
                 settings.agy_effort,
                 "--print-timeout",
-                f"{settings.agy_timeout_seconds}s",
+                f"{effective_timeout}s",
             ]
             if settings.agy_model.strip():
                 cmd.extend(["--model", settings.agy_model.strip()])
@@ -811,7 +813,7 @@ async def _run_agy_markdown(prompt: str) -> str | None:
 
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=settings.agy_timeout_seconds + 15,
+                timeout=effective_timeout + 15,
             )
 
             if proc.returncode != 0:

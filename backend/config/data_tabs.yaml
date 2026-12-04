@@ -127,6 +127,9 @@ sources:
             - SG
           region_label: 全球华语
           relevance_language: zh
+          search_query: "的|了|在|是|你|我|這|個"
+          language_filter: zh
+          translate_titles: false
       - id: us
         name: 美国
         params:
@@ -134,6 +137,9 @@ sources:
             - US
           region_label: 美国
           relevance_language: en
+          language_filter: en
+          translate_titles: true
+          max_results_per_region: 50
     categories:
       - id: film_animation
         name: 电影与动画

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  CheckCircle2,
   FileText,
   Flame,
   FolderArchive,
@@ -25,6 +26,7 @@ interface PlanetNewsFeedProps {
   cookieAlerts?: CookieAlert[];
   onClose: () => void;
   onRefresh: () => void;
+  onMarkRead?: (itemId: number) => void;
 }
 
 export function PlanetNewsFeed({
@@ -37,20 +39,69 @@ export function PlanetNewsFeed({
   cookieAlerts = [],
   onClose,
   onRefresh,
+  onMarkRead,
 }: PlanetNewsFeedProps) {
   const [selectedItem, setSelectedItem] = useState<NewsItem | null>(null);
   const [detail, setDetail] = useState<NewsDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState("");
+  const [selectedSource, setSelectedSource] = useState<string | null>(null);
+  const [localReadIds, setLocalReadIds] = useState<Set<number>>(() => new Set());
 
-  // Reset detail view whenever planet or date changes or panel closes
+  // Reset detail view and source filter whenever planet or date changes or panel closes
   useEffect(() => {
     setSelectedItem(null);
     setDetail(null);
     setDetailError("");
+    setSelectedSource(null);
   }, [activePlanet?.slug, activeDate, open]);
 
+  // Reset local read fallback set when planet or date changes
+  useEffect(() => {
+    setLocalReadIds(new Set());
+  }, [activePlanet?.slug, activeDate]);
+
+  const { sourceOptions, sourceCounts } = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      counts.set(item.source_name, (counts.get(item.source_name) ?? 0) + 1);
+    }
+    const base = activePlanet?.source_names ?? [];
+    const seen = new Set<string>(base);
+    const options = [...base];
+    for (const item of items) {
+      if (item.source_name && !seen.has(item.source_name)) {
+        seen.add(item.source_name);
+        options.push(item.source_name);
+      }
+    }
+    return { sourceOptions: options, sourceCounts: counts };
+  }, [activePlanet?.source_names, items]);
+
+  const displayedItems = useMemo(() => {
+    const filtered = selectedSource
+      ? items.filter((item) => item.source_name === selectedSource)
+      : items;
+    const unread: NewsItem[] = [];
+    const read: NewsItem[] = [];
+    for (const item of filtered) {
+      if (item.is_read || localReadIds.has(item.id)) {
+        read.push(item);
+      } else {
+        unread.push(item);
+      }
+    }
+    return [...unread, ...read];
+  }, [items, selectedSource, localReadIds]);
+
   const openDetail = async (item: NewsItem, regenerate = false) => {
+    setLocalReadIds((prev) => {
+      if (prev.has(item.id)) return prev;
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+    onMarkRead?.(item.id);
     setSelectedItem(item);
     setLoadingDetail(true);
     setDetailError("");
@@ -114,18 +165,43 @@ export function PlanetNewsFeed({
                   {activeDate}
                 </span>
                 <span className="text-xs text-slate-300/80">
-                  共 {items.length} 条热点 · 点击任意新闻展开详细中文总结
+                  {selectedSource
+                    ? `已筛选「${selectedSource}」共 ${displayedItems.length} 条 / 全部 ${items.length} 条`
+                    : `共 ${items.length} 条热点 · 点击任意新闻展开详细中文总结`}
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {activePlanet.source_names.map((src) => (
-                  <span
-                    key={src}
-                    className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] text-slate-300"
-                  >
-                    {src}
-                  </span>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => setSelectedSource(null)}
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
+                    selectedSource === null
+                      ? "border-[#79dce8]/60 bg-[#79dce8]/20 text-[#a6eef7]"
+                      : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white"
+                  }`}
+                >
+                  全部 ({items.length})
+                </button>
+                {sourceOptions.map((src) => {
+                  const count = sourceCounts.get(src) ?? 0;
+                  const isSelected = selectedSource === src;
+                  return (
+                    <button
+                      key={src}
+                      type="button"
+                      onClick={() => setSelectedSource((prev) => (prev === src ? null : src))}
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
+                        isSelected
+                          ? "border-[#79dce8]/60 bg-[#79dce8]/20 text-[#a6eef7]"
+                          : count === 0
+                            ? "border-white/10 bg-white/[0.03] text-slate-400/65 hover:bg-white/[0.08] hover:text-slate-200"
+                            : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white"
+                      }`}
+                    >
+                      {src} ({count})
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -313,8 +389,23 @@ export function PlanetNewsFeed({
                   {refreshing ? "正在采集…" : "立即采集当前类目"}
                 </button>
               </div>
+            ) : selectedSource !== null && displayedItems.length === 0 ? (
+              <div className="py-10 text-center px-4">
+                <p className="text-sm text-slate-200">
+                  来源「{selectedSource}」在 {activeDate} 暂无热点。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSelectedSource(null)}
+                  className="mt-4 rounded-full bg-white/12 hover:bg-white/20 px-4 py-2 text-xs font-medium text-white transition cursor-pointer"
+                >
+                  查看全部来源
+                </button>
+              </div>
             ) : (
-              items.map((item, idx) => (
+              displayedItems.map((item, idx) => {
+                const isRead = Boolean(item.is_read || localReadIds.has(item.id));
+                return (
                 <div
                   key={item.id}
                   role="button"
@@ -326,7 +417,9 @@ export function PlanetNewsFeed({
                       openDetail(item);
                     }
                   }}
-                  className="group block w-full text-left rounded-2xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.11] hover:border-[#79dce8]/45 px-4 py-3.5 transition duration-200 cursor-pointer"
+                  className={`group block w-full text-left rounded-2xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.11] hover:border-[#79dce8]/45 px-4 py-3.5 transition duration-200 cursor-pointer ${
+                    isRead ? "opacity-70 hover:opacity-100" : ""
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2 text-[11px] text-slate-300/80">
@@ -350,6 +443,12 @@ export function PlanetNewsFeed({
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 px-2 py-0.5 text-[10px] text-emerald-200">
                           <FileText className="h-2.5 w-2.5" />
                           已归档 MD
+                        </span>
+                      )}
+                      {isRead && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-white/10 border border-white/15 px-2 py-0.5 text-[10px] text-slate-300">
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          已阅读
                         </span>
                       )}
                     </div>
@@ -395,7 +494,8 @@ export function PlanetNewsFeed({
                     </div>
                   )}
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         )}

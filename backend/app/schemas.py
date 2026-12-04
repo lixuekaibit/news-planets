@@ -41,6 +41,7 @@ class NewsItemOut(BaseModel):
     has_detail_md: bool = False
     content_type: str = "article"
     has_video: bool = False
+    is_read: bool = False
     published_at: datetime | None = None
 
 
@@ -63,6 +64,7 @@ class NewsDetailOut(BaseModel):
     video_url: str | None = None
     ai_generated: bool = False
     cached: bool = False
+    is_read: bool = False
 
 
 class FetchRunOut(BaseModel):

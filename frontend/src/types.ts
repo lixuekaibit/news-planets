@@ -35,6 +35,7 @@ export interface NewsItem {
   has_detail_md?: boolean;
   content_type?: "article" | "video";
   has_video?: boolean;
+  is_read?: boolean;
   published_at: string | null;
 }
 
@@ -55,6 +56,7 @@ export interface NewsDetail {
   content_type?: "article" | "video";
   video_path?: string | null;
   video_url?: string | null;
+  is_read?: boolean;
   ai_generated: boolean;
   cached: boolean;
 }

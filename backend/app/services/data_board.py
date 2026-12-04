@@ -998,10 +998,219 @@ async def fetch_douyin_keyword_hotspot(target_date: str, params: dict[str, Any])
     return "\n".join(md_lines)
 
 
+_ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+)
+_YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
+
+
+def _format_iso8601_duration(duration: str) -> str:
+    """Format ISO 8601 duration (e.g. PT1H2M3S, P1DT2H3M4S) into H:MM:SS or M:SS."""
+    if not isinstance(duration, str):
+        return "-"
+    raw = duration.strip()
+    if not raw:
+        return "-"
+    match = _ISO_DURATION_RE.fullmatch(raw)
+    if not match:
+        return "-"
+    groups = match.groupdict()
+    if not any(groups.values()):
+        return "-"
+    days = int(groups["days"] or 0)
+    hours = int(groups["hours"] or 0) + days * 24
+    minutes = int(groups["minutes"] or 0)
+    seconds = int(groups["seconds"] or 0)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes}:{seconds:02d}"
+
+
+def _format_iso_datetime(iso_str: str) -> str:
+    """Format ISO 8601 timestamp into YYYY-MM-DD HH:MM in configured timezone."""
+    if not isinstance(iso_str, str):
+        return "-"
+    raw = iso_str.strip()
+    if not raw:
+        return "-"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return "-"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_get_tz()).strftime("%Y-%m-%d %H:%M")
+
+
+def _safe_int(val: Any) -> int:
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def fetch_youtube_most_popular(target_date: str, params: dict[str, Any]) -> str:
+    """Fetch YouTube mostPopular videos across regions and format as Markdown."""
+    api_key = settings.youtube_api_key.strip()
+    if not api_key:
+        raise DataProviderError("未配置 YOUTUBE_API_KEY，请在 .env 中设置后重试。")
+
+    raw_regions = params.get("regions")
+    if isinstance(raw_regions, (list, tuple)):
+        regions = [str(r).strip().upper() for r in raw_regions if str(r).strip()]
+    else:
+        regions = []
+    if not regions:
+        regions = ["TW", "HK", "SG"]
+
+    region_label = str(params.get("region_label") or "").strip() or "/".join(regions)
+    raw_cat = params.get("category_id")
+    category_id = str(raw_cat).strip() if raw_cat is not None and str(raw_cat).strip() else ""
+    category_label = str(params.get("category_label") or "").strip() or category_id or "全部分类"
+
+    top_n = max(1, min(50, _safe_int(params.get("top_n")) or 30))
+    default_max_results = min(50, max(top_n, 25))
+    max_results_per_region = max(
+        1, min(50, _safe_int(params.get("max_results_per_region")) or default_max_results)
+    )
+
+    async def _fetch_region(client: httpx.AsyncClient, region: str) -> tuple[str, list[dict[str, Any]], str | None, bool]:
+        query: dict[str, Any] = {
+            "part": "snippet,statistics,contentDetails",
+            "chart": "mostPopular",
+            "regionCode": region,
+            "maxResults": max_results_per_region,
+            "key": api_key,
+        }
+        if category_id:
+            query["videoCategoryId"] = category_id
+        try:
+            resp = await client.get(_YOUTUBE_VIDEOS_URL, params=query)
+            status_code = getattr(resp, "status_code", 200)
+            if status_code == 404:
+                return region, [], f"{region}: HTTP 404", True
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("items") if isinstance(payload, dict) else None
+            if not isinstance(items, list) or not items:
+                return region, [], f"{region}: 空结果", True
+            return region, items, None, False
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            if status == 404:
+                return region, [], f"{region}: HTTP 404", True
+            detail = exc.response.text[:200] if exc.response is not None else str(exc)
+            return region, [], f"{region}: HTTP {status} {detail}".strip(), False
+        except Exception as exc:
+            return region, [], f"{region}: {exc}", False
+
+    async with httpx.AsyncClient(timeout=settings.youtube_api_timeout_seconds) as client:
+        results = await asyncio.gather(*(_fetch_region(client, r) for r in regions))
+
+    skipped_regions: list[str] = []
+    errors: list[str] = []
+    deduped: dict[str, dict[str, Any]] = {}
+
+    for region, items, err, is_skipped in results:
+        if err:
+            errors.append(err)
+        if is_skipped:
+            skipped_regions.append(region)
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            video_id = str(item.get("id") or "").strip()
+            if not video_id:
+                continue
+            snippet = item.get("snippet") or {}
+            stats = item.get("statistics") or {}
+            content = item.get("contentDetails") or {}
+            view_count = _safe_int(stats.get("viewCount"))
+            like_count = _safe_int(stats.get("likeCount"))
+            title = str(snippet.get("title") or "").strip()
+            channel = str(snippet.get("channelTitle") or "").strip()
+            duration = str(content.get("duration") or "").strip()
+            published_at = str(snippet.get("publishedAt") or "").strip()
+
+            existing = deduped.get(video_id)
+            if existing is None:
+                deduped[video_id] = {
+                    "id": video_id,
+                    "title": title,
+                    "channel": channel,
+                    "regions": [region],
+                    "view_count": view_count,
+                    "like_count": like_count,
+                    "duration": duration,
+                    "published_at": published_at,
+                }
+            else:
+                if region not in existing["regions"]:
+                    existing["regions"].append(region)
+                existing["view_count"] = max(existing["view_count"], view_count)
+                existing["like_count"] = max(existing["like_count"], like_count)
+                if not existing["title"] and title:
+                    existing["title"] = title
+                if not existing["channel"] and channel:
+                    existing["channel"] = channel
+                if not existing["duration"] and duration:
+                    existing["duration"] = duration
+                if not existing["published_at"] and published_at:
+                    existing["published_at"] = published_at
+
+    if not deduped:
+        detail = "；".join(errors) if errors else "未获取到任何视频"
+        raise DataProviderError(f"YouTube 热门榜单拉取失败：{detail}")
+
+    sorted_videos = sorted(
+        deduped.values(),
+        key=lambda v: (v["view_count"], v["like_count"]),
+        reverse=True,
+    )[:top_n]
+
+    covered_regions = [r for r in regions if r not in skipped_regions]
+    covered_desc = "/".join(covered_regions) if covered_regions else region_label
+    meta_parts = [
+        "数据来源：YouTube Data API v3",
+        f"覆盖地区：{covered_desc}",
+        f"收录条数：{len(sorted_videos)}",
+    ]
+    if skipped_regions:
+        meta_parts.append(f"已跳过地区：{', '.join(skipped_regions)}")
+
+    md_lines = [
+        f"# YouTube 热门 · {region_label} · {category_label}（{target_date}）\n",
+        f"> {' | '.join(meta_parts)}\n",
+    ]
+
+    headers = ["排名", "视频标题", "频道", "地区", "播放量", "点赞", "时长", "发布时间"]
+    md_lines.append("| " + " | ".join(headers) + " |")
+    md_lines.append("| " + " | ".join([":---"] * len(headers)) + " |")
+
+    for idx, video in enumerate(sorted_videos, start=1):
+        escaped_title = _escape_md_cell(video["title"] or video["id"])
+        title_cell = f"**{escaped_title}** [观看](https://www.youtube.com/watch?v={video['id']})"
+        row = [
+            str(idx),
+            title_cell,
+            _escape_md_cell(video["channel"] or "未知频道"),
+            "/".join(video["regions"]),
+            _format_count(video["view_count"]),
+            _format_count(video["like_count"]),
+            _format_iso8601_duration(video["duration"]),
+            _format_iso_datetime(video["published_at"]),
+        ]
+        md_lines.append("| " + " | ".join(row) + " |")
+
+    return "\n".join(md_lines)
+
+
 DATA_PROVIDERS: dict[str, DataProviderFn] = {
     "douyu_bear_paw": fetch_douyu_bear_paw,
     "douyin_hot_board": fetch_douyin_hot_board,
     "douyin_keyword_hotspot": fetch_douyin_keyword_hotspot,
+    "youtube_most_popular": fetch_youtube_most_popular,
 }
 
 

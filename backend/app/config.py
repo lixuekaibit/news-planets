@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     douyin_playwright_headless: bool = True
     douyin_cli_bin: str = "douyin-open-cli"
     douyin_cli_timeout_seconds: int = 25
+    youtube_api_key: str = ""
+    youtube_api_timeout_seconds: int = 20
     x_rss_bridge_base: str = ""
     frontend_dist_path: str = str(PROJECT_ROOT / "frontend" / "dist")
     md_archive_dir: str = "/Users/lixuekaibit/workspace/res"

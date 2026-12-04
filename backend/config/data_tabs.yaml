@@ -113,3 +113,106 @@ sources:
           detail_top_n: 5
           include_ai_overview: true
         archive_pattern: "douyin/hotspot_{date}_entertainment.md"
+  - id: youtube
+    name: YouTube 热门
+    description: YouTube 官方分地区与分类热门视频榜单（YouTube Data API v3）
+    enabled: true
+    categories:
+      - id: film_animation
+        name: 电影与动画
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_id: "1"
+          category_label: 电影与动画
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_film_animation.md"
+      - id: all
+        name: 全部分类
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_label: 全部分类
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_all.md"
+      - id: science_tech
+        name: 科学与技术
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_id: "28"
+          category_label: 科学与技术
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_science_tech.md"
+      - id: gaming
+        name: 游戏
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_id: "20"
+          category_label: 游戏
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_gaming.md"
+      - id: entertainment
+        name: 娱乐
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_id: "24"
+          category_label: 娱乐
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_entertainment.md"
+      - id: music
+        name: 音乐
+        provider: youtube_most_popular
+        params:
+          regions:
+            - TW
+            - HK
+            - SG
+          region_label: 全球华语
+          category_id: "10"
+          category_label: 音乐
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_music.md"
+      - id: us_film_animation
+        name: 美国·电影与动画
+        provider: youtube_most_popular
+        params:
+          regions:
+            - US
+          region_label: 美国
+          category_id: "1"
+          category_label: 电影与动画
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_us_film_animation.md"
+      - id: us_all
+        name: 美国·全部分类
+        provider: youtube_most_popular
+        params:
+          regions:
+            - US
+          region_label: 美国
+          category_label: 全部分类
+          top_n: 30
+        archive_pattern: "youtube/most_popular_{date}_us_all.md"

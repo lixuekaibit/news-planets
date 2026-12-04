@@ -115,7 +115,7 @@ sources:
         archive_pattern: "douyin/hotspot_{date}_entertainment.md"
   - id: youtube
     name: YouTube 热门
-    description: YouTube 官方分地区与分类热门视频榜单（YouTube Data API v3）
+    description: YouTube 近 24 小时新发热门视频榜单（YouTube Data API v3）
     enabled: true
     regions:
       - id: zh_global
@@ -126,12 +126,14 @@ sources:
             - HK
             - SG
           region_label: 全球华语
+          relevance_language: zh
       - id: us
         name: 美国
         params:
           regions:
             - US
           region_label: 美国
+          relevance_language: en
     categories:
       - id: film_animation
         name: 电影与动画
@@ -139,6 +141,8 @@ sources:
         params:
           category_id: "1"
           category_label: 电影与动画
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_film_animation.md"
       - id: people_blogs
@@ -147,6 +151,8 @@ sources:
         params:
           category_id: "22"
           category_label: 人物与博客
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_people_blogs.md"
       - id: news_politics
@@ -155,6 +161,8 @@ sources:
         params:
           category_id: "25"
           category_label: 新闻与政治
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_news_politics.md"
       - id: entertainment
@@ -163,6 +171,8 @@ sources:
         params:
           category_id: "24"
           category_label: 娱乐
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_entertainment.md"
       - id: science_tech
@@ -171,6 +181,8 @@ sources:
         params:
           category_id: "28"
           category_label: 科学与技术
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_science_tech.md"
       - id: howto_style
@@ -179,5 +191,7 @@ sources:
         params:
           category_id: "26"
           category_label: 教程与时尚
+          window_hours: 24
+          fallback_window_hours: 72
           top_n: 30
         archive_pattern: "youtube/most_popular_{date}_{region}_howto_style.md"

@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 
 from app.config import settings
 from app.models import NewsSource
+from app.services.cookie_alerts import clear_cookie_alert, record_cookie_alert
 from app.services.cookie_store import load_httpx_cookies
 from app.services.fetcher import (
     RawNewsCandidate,
@@ -251,6 +252,13 @@ async def fetch_instagram_user_timeline(
             "Missing valid Instagram cookies (sessionid) for %s; please export Netscape cookies to backend/data/cookies/instagram.txt",
             source.name,
         )
+        record_cookie_alert(
+            "instagram",
+            "missing_cookie",
+            "未找到有效的 Instagram Cookie（缺少 sessionid），请导出并保存到 backend/data/cookies/instagram.txt 后点击采集更新。",
+            cookie_path="backend/data/cookies/instagram.txt",
+            source_name=source.name,
+        )
         return []
 
     profile_url = f"https://www.instagram.com/{username}/"
@@ -266,20 +274,42 @@ async def fetch_instagram_user_timeline(
             ) as local_client:
                 resp = await local_client.get(profile_url)
         resp.raise_for_status()
+        final_path = urlparse(str(resp.url)).path.strip("/").lower()
         html_text = resp.text
     except Exception as exc:
         logger.warning("Instagram timeline fetch failed for %s: %s", source.url, exc)
         return []
 
-    connection = _extract_embedded_json_value(
-        html_text, "xdt_api__v1__feed__user_timeline_graphql_connection"
+    is_auth_redirect = final_path == "" or final_path.startswith(
+        ("accounts/login", "challenge")
     )
-    if not isinstance(connection, dict):
+    connection = (
+        None
+        if is_auth_redirect
+        else _extract_embedded_json_value(
+            html_text, "xdt_api__v1__feed__user_timeline_graphql_connection"
+        )
+    )
+    if is_auth_redirect or not isinstance(connection, dict):
+        logger.warning(
+            "Instagram timeline returned no data or redirected for %s (final_url=%s)",
+            source.url,
+            resp.url,
+        )
+        record_cookie_alert(
+            "instagram",
+            "cookie_expired",
+            "Instagram Cookie 已失效或被重定向至登录页，请重新导出并覆盖 backend/data/cookies/instagram.txt 后点击采集更新。",
+            cookie_path="backend/data/cookies/instagram.txt",
+            source_name=source.name,
+        )
         return []
 
     edges = connection.get("edges")
     if not isinstance(edges, list):
         return []
+
+    clear_cookie_alert("instagram")
 
     results: list[RawNewsCandidate] = []
     seen_hashes: set[str] = set()

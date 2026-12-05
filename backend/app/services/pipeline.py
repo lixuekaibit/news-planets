@@ -166,6 +166,7 @@ async def run_daily_fetch(
                             planet_description=planet.description,
                             candidates=fresh_candidates,
                             use_ai=use_ai,
+                            keep_all=(planet.slug == "subscriptions"),
                         )
                         if ai_used:
                             any_ai_used = True

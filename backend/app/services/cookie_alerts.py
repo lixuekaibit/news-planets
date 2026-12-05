@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 _PLATFORM_LABELS: dict[str, str] = {
     "douyin": "抖音",
+    "douyin_cli": "抖音热点 CLI",
     "x": "X",
     "instagram": "Instagram",
     "xhs": "小红书",
@@ -99,8 +100,50 @@ def clear_cookie_alert(platform: str) -> None:
             _save_alerts_unlocked(alerts)
 
 
+def _resolve_alert_cookie_file(cookie_path: str) -> Path | None:
+    raw = (cookie_path or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        return candidate if candidate.is_file() else None
+    scoped = Path(settings.cookies_dir) / candidate.name
+    if scoped.is_file():
+        return scoped
+    return None
+
+
+def _is_alert_resolved_by_cookie_update(entry: dict[str, str]) -> bool:
+    cookie_path = entry.get("cookie_path", "")
+    updated_at = entry.get("updated_at", "")
+    if not cookie_path or not updated_at:
+        return False
+    resolved = _resolve_alert_cookie_file(cookie_path)
+    if resolved is None:
+        return False
+    try:
+        stat = resolved.stat()
+        if stat.st_size <= 0:
+            return False
+        alert_dt = datetime.fromisoformat(updated_at)
+        if alert_dt.tzinfo is None:
+            alert_dt = alert_dt.replace(tzinfo=timezone.utc)
+        return stat.st_mtime > alert_dt.timestamp()
+    except (OSError, ValueError):
+        return False
+
+
 def list_cookie_alerts() -> list[dict[str, str]]:
-    """Return all active cookie alerts sorted by platform."""
+    """Return all active cookie alerts sorted by platform, auto-clearing stale file alerts."""
     with _LOCK:
         alerts = _load_alerts_unlocked()
+        stale_platforms = [
+            platform
+            for platform, entry in alerts.items()
+            if _is_alert_resolved_by_cookie_update(entry)
+        ]
+        if stale_platforms:
+            for platform in stale_platforms:
+                del alerts[platform]
+            _save_alerts_unlocked(alerts)
     return [dict(alerts[k]) for k in sorted(alerts.keys())]

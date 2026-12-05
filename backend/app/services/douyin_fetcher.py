@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from http.cookiejar import MozillaCookieJar
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -30,7 +30,24 @@ DOUYIN_BROWSER_UA = (
 
 _DOUYIN_HOSTS = ("douyin.com", "v.douyin.com", "iesdouyin.com")
 _VERIFICATION_MARKERS = ("验证码", "安全验证", "verify_check", "captcha")
+_SEARCH_API_MARKERS = (
+    "/aweme/v1/web/search/item/",
+    "/aweme/v1/web/general/search/single/",
+)
 _PLAYWRIGHT_SEMAPHORE = asyncio.Semaphore(1)
+
+
+class DouyinSearchFallbackError(RuntimeError):
+    """Raised when Playwright cookie-based Douyin search fallback cannot fetch results."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cookie_issue: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.cookie_issue = cookie_issue
 
 
 def is_douyin_url(url: str) -> bool:
@@ -375,3 +392,261 @@ async def fetch_douyin_user_timeline(
                     await browser.close()
                 except Exception:
                     pass
+
+
+def _safe_int_val(raw: Any, default: int = 0) -> int:
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw)
+    if isinstance(raw, str):
+        try:
+            return int(float(raw.strip()))
+        except ValueError:
+            return default
+    return default
+
+
+def parse_douyin_search_payload(
+    payload: dict[str, Any],
+    *,
+    max_items: int = 20,
+) -> list[dict[str, Any]]:
+    """Parse Douyin web search XHR payload into normalized video dicts."""
+    if not isinstance(payload, dict):
+        return []
+    raw_data = payload.get("data")
+    if not isinstance(raw_data, list):
+        raw_data = payload.get("aweme_list")
+    if not isinstance(raw_data, list):
+        return []
+
+    results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    limit = max(1, int(max_items))
+
+    for entry in raw_data:
+        if not isinstance(entry, dict):
+            continue
+        aweme = entry.get("aweme_info")
+        if not isinstance(aweme, dict):
+            aweme = entry
+        item_id = str(aweme.get("aweme_id") or aweme.get("item_id") or "").strip()
+        if not item_id or item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+
+        author_obj = aweme.get("author") if isinstance(aweme.get("author"), dict) else {}
+        stats_obj = aweme.get("statistics") if isinstance(aweme.get("statistics"), dict) else {}
+        video_obj = aweme.get("video") if isinstance(aweme.get("video"), dict) else {}
+
+        raw_desc = str(aweme.get("desc") or aweme.get("title") or "").strip()
+        title = clean_html_text(raw_desc, max_len=240) or f"抖音视频 {item_id}"
+        nickname = str(author_obj.get("nickname") or aweme.get("nickname") or "未知作者").strip() or "未知作者"
+        digg_count = _safe_int_val(
+            stats_obj.get("digg_count") if stats_obj.get("digg_count") is not None else aweme.get("digg_count"),
+            0,
+        )
+        create_time = _safe_int_val(aweme.get("create_time"), 0)
+        duration_ms = _safe_int_val(
+            video_obj.get("duration")
+            if video_obj.get("duration") is not None
+            else (aweme.get("duration_ms") if aweme.get("duration_ms") is not None else aweme.get("duration")),
+            0,
+        )
+
+        results.append(
+            {
+                "item_id": item_id,
+                "title": title,
+                "nickname": nickname,
+                "digg_count": digg_count,
+                "create_time": create_time,
+                "duration_ms": duration_ms,
+                "link": f"https://www.douyin.com/video/{item_id}",
+                "high_quality_text": "",
+            }
+        )
+        if len(results) >= limit:
+            break
+
+    return results
+
+
+async def search_douyin_keywords_via_playwright(
+    keywords: list[str],
+    *,
+    publish_time: int = 1,
+    sort_type: int = 1,
+    count: int = 20,
+) -> list[dict[str, Any]]:
+    """Search Douyin videos for multiple keywords using Playwright + douyin.txt cookies."""
+    cleaned_keywords = [str(k).strip() for k in keywords if str(k).strip()]
+    if not cleaned_keywords:
+        return []
+
+    jar = load_httpx_cookies("https://www.douyin.com/", "抖音热点")
+    pw_cookies = netscape_jar_to_playwright_cookies(jar)
+    if not pw_cookies:
+        msg = "未找到抖音 Cookie 文件，请导出并保存到 backend/data/cookies/douyin.txt 后重试。"
+        record_cookie_alert(
+            "douyin",
+            "missing_cookie",
+            msg,
+            cookie_path="backend/data/cookies/douyin.txt",
+            source_name="抖音热点",
+        )
+        raise DouyinSearchFallbackError(msg, cookie_issue=True)
+
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        raise DouyinSearchFallbackError("Playwright 未安装，无法启用抖音 Cookie 兜底通道。") from exc
+
+    per_kw_timeout = max(8, min(25, int(settings.douyin_playwright_timeout_seconds)))
+    timeout_ms = per_kw_timeout * 1000
+    merged: list[dict[str, Any]] = []
+    any_success = False
+    verification_hit = False
+
+    async with _PLAYWRIGHT_SEMAPHORE:
+        browser = None
+        context = None
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(
+                    headless=settings.douyin_playwright_headless
+                )
+                context = await browser.new_context(
+                    user_agent=DOUYIN_BROWSER_UA,
+                    locale="zh-CN",
+                )
+                await context.add_cookies(pw_cookies)
+                page = await context.new_page()
+
+                async def _handle_route(route: Any) -> None:
+                    if route.request.resource_type in ("image", "media", "font"):
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", _handle_route)
+
+                for kw in cleaned_keywords:
+                    captured_payload: dict[str, Any] | None = None
+                    captured_event = asyncio.Event()
+
+                    async def _on_response(response: Any) -> None:
+                        nonlocal captured_payload
+                        url = response.url
+                        if not any(marker in url for marker in _SEARCH_API_MARKERS):
+                            return
+                        try:
+                            payload = await response.json()
+                        except Exception:
+                            payload = None
+                        if isinstance(payload, dict) and captured_payload is None:
+                            captured_payload = payload
+                            captured_event.set()
+
+                    page.on("response", _on_response)
+                    search_url = (
+                        f"https://www.douyin.com/search/{quote(kw)}"
+                        f"?type=video&sort_type={int(sort_type)}&publish_time={int(publish_time)}"
+                    )
+                    try:
+                        await page.goto(
+                            search_url,
+                            timeout=timeout_ms,
+                            wait_until="domcontentloaded",
+                        )
+                        deadline = asyncio.get_running_loop().time() + per_kw_timeout
+                        while not captured_event.is_set():
+                            try:
+                                title_text = await page.title()
+                            except Exception:
+                                title_text = ""
+                            if _has_verification_marker(title_text):
+                                verification_hit = True
+                                break
+                            remaining = deadline - asyncio.get_running_loop().time()
+                            if remaining <= 0:
+                                break
+                            try:
+                                await asyncio.wait_for(
+                                    captured_event.wait(),
+                                    timeout=min(1.0, remaining),
+                                )
+                            except asyncio.TimeoutError:
+                                continue
+
+                        if verification_hit:
+                            break
+
+                        if captured_payload is None:
+                            try:
+                                page_title = await page.title()
+                                page_content = await page.content()
+                            except Exception:
+                                page_title = ""
+                                page_content = ""
+                            if _has_verification_marker(page_title) or _has_verification_marker(
+                                page_content
+                            ):
+                                verification_hit = True
+                                break
+                            logger.warning("Douyin Playwright search timed out for keyword '%s'", kw)
+                            continue
+
+                        status_code = captured_payload.get("status_code")
+                        if status_code not in (0, None):
+                            verification_hit = True
+                            break
+
+                        parsed = parse_douyin_search_payload(captured_payload, max_items=count)
+                        any_success = True
+                        merged.extend(parsed)
+                    finally:
+                        try:
+                            page.remove_listener("response", _on_response)
+                        except Exception:
+                            pass
+        except DouyinSearchFallbackError:
+            raise
+        except Exception as exc:
+            logger.warning("Douyin Playwright search failed: %s", exc)
+            if not any_success:
+                raise DouyinSearchFallbackError(f"Playwright 检索失败: {exc}") from exc
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+    if verification_hit and not any_success:
+        msg = "抖音 Cookie 已失效或触发人机验证，请重新导出并覆盖 backend/data/cookies/douyin.txt 后重试。"
+        record_cookie_alert(
+            "douyin",
+            "verification_required",
+            msg,
+            cookie_path="backend/data/cookies/douyin.txt",
+            source_name="抖音热点",
+        )
+        raise DouyinSearchFallbackError(
+            msg,
+            cookie_issue=True,
+        )
+
+    if any_success:
+        clear_cookie_alert("douyin")
+        return merged
+
+    raise DouyinSearchFallbackError("Playwright 检索超时，未能获取抖音搜索结果。")

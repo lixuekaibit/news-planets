@@ -237,6 +237,72 @@ def test_cookie_alerts_record_list_clear_and_memory_fallback(tmp_path: Path, mon
     assert cookie_alerts.list_cookie_alerts() == []
 
 
+def test_cookie_alerts_auto_clear_when_cookie_file_updated(tmp_path: Path, monkeypatch):
+    import os
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+
+    cookie_alerts.record_cookie_alert(
+        "douyin",
+        "verification_required",
+        "抖音 Cookie 已失效",
+        cookie_path="backend/data/cookies/douyin.txt",
+        source_name="浙大猫学长",
+    )
+    assert len(cookie_alerts.list_cookie_alerts()) == 1
+
+    # Write a newer non-empty douyin.txt -> alert should auto-clear on next list_cookie_alerts()
+    cookie_file = tmp_path / "douyin.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n.douyin.com\tTRUE\t/\tTRUE\t0\tsid\tabc\n", encoding="utf-8")
+    future_ts = cookie_file.stat().st_mtime + 5.0
+    os.utime(cookie_file, (future_ts, future_ts))
+
+    assert cookie_alerts.list_cookie_alerts() == []
+    # Also verify persisted cookie_alerts.json is cleaned
+    assert (tmp_path / "cookie_alerts.json").read_text(encoding="utf-8").strip() == "{}"
+
+
+def test_parse_douyin_search_payload():
+    from app.services.douyin_fetcher import parse_douyin_search_payload
+
+    payload = {
+        "status_code": 0,
+        "data": [
+            {
+                "type": 1,
+                "aweme_info": {
+                    "aweme_id": "75000001",
+                    "desc": "AI 编程实战教程",
+                    "author": {"nickname": "码农小王"},
+                    "statistics": {"digg_count": 3200},
+                    "create_time": 1764800000,
+                    "video": {"duration": 62000},
+                },
+            },
+            {
+                "aweme_id": "75000001",
+                "desc": "重复项应去重",
+            },
+            {
+                "aweme_id": "75000002",
+                "desc": "Vibe Coding 提效指南",
+                "author": {"nickname": "AI探索者"},
+                "statistics": {"digg_count": 1500},
+                "create_time": 1764801000,
+                "duration": 45000,
+            },
+        ],
+    }
+
+    parsed = parse_douyin_search_payload(payload, max_items=10)
+    assert len(parsed) == 2
+    assert parsed[0]["item_id"] == "75000001"
+    assert parsed[0]["nickname"] == "码农小王"
+    assert parsed[0]["digg_count"] == 3200
+    assert parsed[0]["duration_ms"] == 62000
+    assert parsed[0]["link"] == "https://www.douyin.com/video/75000001"
+    assert parsed[1]["item_id"] == "75000002"
+
+
 def test_api_status_includes_cookie_alerts(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
     monkeypatch.setattr(settings, "app_access_token", "test-secret-passcode")

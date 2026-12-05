@@ -15,6 +15,7 @@ import {
 import { api } from "../api/client";
 import type { CookieAlert, NewsDetail, NewsItem, Planet } from "../types";
 import { MarkdownView } from "./MarkdownView";
+import { handleExternalLinkClick, resolveExternalHref } from "../utils/externalUrl";
 
 interface PlanetNewsFeedProps {
   open: boolean;
@@ -312,9 +313,12 @@ export function PlanetNewsFeed({
                     重试生成
                   </button>
                   <a
-                    href={selectedItem.url}
+                    href={resolveExternalHref(selectedItem.url, selectedItem.title_zh)}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) =>
+                      handleExternalLinkClick(e, selectedItem.url, selectedItem.title_zh)
+                    }
                     className="inline-flex items-center gap-1 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#071227]"
                   >
                     <span>直接阅读原文</span>
@@ -351,9 +355,12 @@ export function PlanetNewsFeed({
                   )}
 
                   <a
-                    href={detail.url}
+                    href={resolveExternalHref(detail.url, detail.title_zh)}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) =>
+                      handleExternalLinkClick(e, detail.url, detail.title_zh)
+                    }
                     className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_20px_rgba(255,255,255,0.3)] hover:brightness-105 transition shrink-0"
                   >
                     <span>在新窗口阅读原文</span>
@@ -459,10 +466,13 @@ export function PlanetNewsFeed({
                         <span>{item.hot_score}</span>
                       </div>
                       <a
-                        href={item.url}
+                        href={resolveExternalHref(item.url, item.title_zh)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleExternalLinkClick(e, item.url, item.title_zh);
+                        }}
                         title="直接在新窗口打开原文"
                         className="rounded-full p-1 text-slate-400 hover:bg-white/12 hover:text-[#79dce8] transition"
                       >

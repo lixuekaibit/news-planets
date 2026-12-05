@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { handleExternalLinkClick, resolveExternalHref } from "../utils/externalUrl";
 
 interface MarkdownViewProps {
   content: string;
@@ -281,7 +282,8 @@ function alignClass(align: TableAlign | undefined): string {
 
 function renderInline(
   text: string,
-  onImageClick: (src: string, alt: string) => void
+  onImageClick: (src: string, alt: string) => void,
+  fallbackQuery?: string
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Matches ![alt](src), [label](url), **bold**, `code`, *italic*
@@ -310,12 +312,14 @@ function renderInline(
         />
       );
     } else if (match[4] && match[5] && isSafeHref(match[5])) {
+      const rawHref = match[5];
       nodes.push(
         <a
           key={key++}
-          href={match[5]}
+          href={resolveExternalHref(rawHref, fallbackQuery)}
           target="_blank"
           rel="noopener noreferrer"
+          onClick={(e) => handleExternalLinkClick(e, rawHref, fallbackQuery)}
           className="text-[#79dce8] underline decoration-[#79dce8]/40 underline-offset-4 hover:text-white hover:decoration-white transition"
         >
           {match[4]}
@@ -363,6 +367,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
   const elements: React.ReactNode[] = [];
   let i = 0;
   let key = 0;
+  let currentSectionTopic = "";
 
   while (i < lines.length) {
     const line = lines[i];
@@ -428,7 +433,12 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
-      const body = renderInline(hMatch[2], openPreview);
+      if (level <= 2) {
+        currentSectionTopic = "";
+      } else {
+        currentSectionTopic = hMatch[2];
+      }
+      const body = renderInline(hMatch[2], openPreview, currentSectionTopic);
       if (level === 1) {
         elements.push(
           <h1
@@ -554,7 +564,9 @@ export function MarkdownView({ content }: MarkdownViewProps) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, rowIdx) => (
+              {rows.map((row, rowIdx) => {
+                const rowTopic = row.length >= 2 ? row[1] ?? "" : "";
+                return (
                 <tr
                   key={rowIdx}
                   className="border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.06] transition-colors"
@@ -566,11 +578,12 @@ export function MarkdownView({ content }: MarkdownViewProps) {
                         alignments[colIdx]
                       )}`}
                     >
-                      {renderInline(row[colIdx] ?? "", openPreview)}
+                      {renderInline(row[colIdx] ?? "", openPreview, rowTopic)}
                     </td>
                   ))}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -598,7 +611,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
     }
     elements.push(
       <p key={key++} className="my-2.5 text-xs sm:text-[13.5px] text-slate-200/90 leading-relaxed">
-        {renderInline(paraLines.join(" "), openPreview)}
+        {renderInline(paraLines.join(" "), openPreview, currentSectionTopic)}
       </p>
     );
   }

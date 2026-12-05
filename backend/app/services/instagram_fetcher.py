@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -15,6 +16,7 @@ from app.config import settings
 from app.models import NewsSource
 from app.services.cookie_alerts import clear_cookie_alert, record_cookie_alert
 from app.services.cookie_store import load_httpx_cookies
+from app.services.douyin_fetcher import netscape_jar_to_playwright_cookies
 from app.services.fetcher import (
     RawNewsCandidate,
     clean_html_text,
@@ -23,6 +25,8 @@ from app.services.fetcher import (
 )
 
 logger = logging.getLogger(__name__)
+
+_IG_PLAYWRIGHT_SEMAPHORE = asyncio.Semaphore(1)
 
 IG_BROWSER_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -232,6 +236,119 @@ def _parse_taken_at(raw_ts: Any) -> datetime | None:
         return None
 
 
+def _is_instagram_auth_redirect(url: str) -> bool:
+    try:
+        final_path = urlparse(str(url)).path.strip("/").lower()
+    except ValueError:
+        return False
+    return final_path == "" or final_path.startswith(("accounts/login", "challenge"))
+
+
+async def _fetch_instagram_timeline_via_playwright(
+    profile_url: str,
+    jar: MozillaCookieJar,
+    timeout_seconds: int = 25,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Fallback to Playwright headless Chromium and intercept GraphQL timeline responses."""
+    pw_cookies = netscape_jar_to_playwright_cookies(jar)
+    if not pw_cookies:
+        return None, False
+
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError:
+        logger.warning("Playwright is not installed; skipping Instagram fallback for %s", profile_url)
+        return None, False
+
+    timeout_seconds = max(5, int(timeout_seconds))
+    timeout_ms = timeout_seconds * 1000
+
+    async with _IG_PLAYWRIGHT_SEMAPHORE:
+        captured_connection: dict[str, Any] | None = None
+        is_auth_redirect = False
+        captured_event = asyncio.Event()
+        browser = None
+        context = None
+
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                context = await browser.new_context(
+                    user_agent=IG_BROWSER_UA,
+                    locale="en-US",
+                )
+                await context.add_cookies(pw_cookies)
+                page = await context.new_page()
+
+                async def _handle_route(route: Any) -> None:
+                    if route.request.resource_type in ("image", "media", "font", "stylesheet"):
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", _handle_route)
+
+                async def _on_response(response: Any) -> None:
+                    nonlocal captured_connection
+                    if captured_connection is not None:
+                        return
+                    resp_url = str(getattr(response, "url", "") or "")
+                    if "/api/graphql" not in resp_url and "/graphql/query" not in resp_url:
+                        return
+                    try:
+                        payload = await response.json()
+                    except Exception:
+                        return
+                    conn = _find_key_recursive(
+                        payload, "xdt_api__v1__feed__user_timeline_graphql_connection"
+                    )
+                    if isinstance(conn, dict) and isinstance(conn.get("edges"), list):
+                        captured_connection = conn
+                        captured_event.set()
+
+                page.on("response", _on_response)
+
+                await page.goto(
+                    profile_url,
+                    timeout=timeout_ms,
+                    wait_until="commit",
+                )
+
+                deadline = asyncio.get_running_loop().time() + timeout_seconds
+                while not captured_event.is_set():
+                    if _is_instagram_auth_redirect(page.url):
+                        is_auth_redirect = True
+                        break
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        await asyncio.wait_for(
+                            captured_event.wait(),
+                            timeout=min(1.0, remaining),
+                        )
+                    except asyncio.TimeoutError:
+                        continue
+
+                if captured_connection is None and _is_instagram_auth_redirect(page.url):
+                    is_auth_redirect = True
+        except Exception as exc:
+            logger.warning("Instagram Playwright fallback failed for %s: %s", profile_url, exc)
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+
+        return captured_connection, is_auth_redirect
+
+
 async def fetch_instagram_user_timeline(
     source: NewsSource,
     planet_slug: str,
@@ -274,15 +391,13 @@ async def fetch_instagram_user_timeline(
             ) as local_client:
                 resp = await local_client.get(profile_url)
         resp.raise_for_status()
-        final_path = urlparse(str(resp.url)).path.strip("/").lower()
+        final_url = str(resp.url)
         html_text = resp.text
     except Exception as exc:
         logger.warning("Instagram timeline fetch failed for %s: %s", source.url, exc)
         return []
 
-    is_auth_redirect = final_path == "" or final_path.startswith(
-        ("accounts/login", "challenge")
-    )
+    is_auth_redirect = _is_instagram_auth_redirect(final_url)
     connection = (
         None
         if is_auth_redirect
@@ -290,11 +405,22 @@ async def fetch_instagram_user_timeline(
             html_text, "xdt_api__v1__feed__user_timeline_graphql_connection"
         )
     )
+    if not is_auth_redirect and not isinstance(connection, dict):
+        logger.info(
+            "Instagram SSR returned no timeline connection for %s; trying Playwright fallback",
+            source.url,
+        )
+        connection, pw_auth_redirect = await _fetch_instagram_timeline_via_playwright(
+            profile_url, jar
+        )
+        if pw_auth_redirect:
+            is_auth_redirect = True
+
     if is_auth_redirect or not isinstance(connection, dict):
         logger.warning(
             "Instagram timeline returned no data or redirected for %s (final_url=%s)",
             source.url,
-            resp.url,
+            final_url,
         )
         record_cookie_alert(
             "instagram",

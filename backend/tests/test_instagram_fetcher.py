@@ -423,6 +423,14 @@ def test_instagram_missing_cookie_records_alert(tmp_path: Path, monkeypatch):
 def test_instagram_redirect_and_missing_data_record_cookie_expired_alert(tmp_path: Path, monkeypatch):
     _write_instagram_cookie_file(tmp_path, "sess_expired")
     monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+
+    async def fake_playwright_empty(profile_url: str, jar, timeout_seconds: int = 25):
+        return None, False
+
+    monkeypatch.setattr(
+        "app.services.instagram_fetcher._fetch_instagram_timeline_via_playwright",
+        fake_playwright_empty,
+    )
     src = _make_source()
 
     async def _run_with_handler(handler):
@@ -502,3 +510,110 @@ def test_instagram_timeline_success_clears_cookie_alert(tmp_path: Path, monkeypa
     items = asyncio.run(_run())
     assert items == []
     assert cookie_alerts.list_cookie_alerts() == []
+
+
+def test_instagram_ssr_empty_falls_back_to_playwright_and_clears_alert(tmp_path: Path, monkeypatch):
+    _write_instagram_cookie_file(tmp_path, "sess_ok")
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+
+    cookie_alerts.record_cookie_alert(
+        "instagram",
+        "cookie_expired",
+        "Instagram Cookie 已失效",
+        cookie_path="backend/data/cookies/instagram.txt",
+        source_name="National Geographic",
+    )
+    assert len(cookie_alerts.list_cookie_alerts()) == 1
+
+    tz = ZoneInfo(settings.scheduler_timezone)
+    now_local = datetime.now(tz)
+    today_ts = int(now_local.timestamp())
+    old_ts = int((now_local - timedelta(days=5)).timestamp())
+
+    pw_calls: list[str] = []
+
+    async def fake_playwright_success(profile_url: str, jar, timeout_seconds: int = 25):
+        pw_calls.append(profile_url)
+        return (
+            {
+                "edges": [
+                    {
+                        "node": {
+                            "code": "OLD_POST",
+                            "taken_at": old_ts,
+                            "media_type": 1,
+                            "caption": {"text": "Old post"},
+                        }
+                    },
+                    {
+                        "node": {
+                            "code": "PW_REEL_TODAY",
+                            "taken_at": today_ts,
+                            "product_type": "clips",
+                            "media_type": 2,
+                            "video_versions": [{"url": "https://cdn.example.com/pw.mp4"}],
+                            "caption": {"text": "Playwright fallback reel"},
+                        }
+                    },
+                ]
+            },
+            False,
+        )
+
+    monkeypatch.setattr(
+        "app.services.instagram_fetcher._fetch_instagram_timeline_via_playwright",
+        fake_playwright_success,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>no embedded json</body></html>")
+
+    async def _run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
+            return await fetch_instagram_user_timeline(
+                _make_source(), "subscriptions", "我的订阅", client=client
+            )
+
+    items = asyncio.run(_run())
+    assert pw_calls == ["https://www.instagram.com/natgeo/"]
+    assert len(items) == 1
+    assert items[0].url == "https://www.instagram.com/reel/PW_REEL_TODAY/"
+    assert items[0].content_type == "video"
+    assert items[0].title == "Playwright fallback reel"
+    assert cookie_alerts.list_cookie_alerts() == []
+
+
+def test_instagram_playwright_fallback_empty_still_records_alert(tmp_path: Path, monkeypatch):
+    _write_instagram_cookie_file(tmp_path, "sess_expired")
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+    cookie_alerts.clear_cookie_alert("instagram")
+
+    pw_calls: list[str] = []
+
+    async def fake_playwright_empty(profile_url: str, jar, timeout_seconds: int = 25):
+        pw_calls.append(profile_url)
+        return None, False
+
+    monkeypatch.setattr(
+        "app.services.instagram_fetcher._fetch_instagram_timeline_via_playwright",
+        fake_playwright_empty,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>empty</body></html>")
+
+    async def _run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
+            return await fetch_instagram_user_timeline(
+                _make_source(), "subscriptions", "我的订阅", client=client
+            )
+
+    items = asyncio.run(_run())
+    assert pw_calls == ["https://www.instagram.com/natgeo/"]
+    assert items == []
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["platform"] == "instagram"
+    assert alerts[0]["reason"] == "cookie_expired"

@@ -5,4 +5,116 @@
 #   - type: subscription_auto（默认，自动识别视频或图文）| subscription_video | subscription_feed
 #   - max_items: 每次最多拉取条数（可选，默认 10）
 #   - enabled: 是否启用（可选，默认 true）
-subscriptions: []
+subscriptions:
+  - name: "Leo (@double_burger_2)"
+    url: https://x.com/double_burger_2
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-11-30"
+  - name: "@leaf_sanren"
+    url: https://x.com/leaf_sanren
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-11-30"
+  - name: "@flxrnc"
+    url: https://x.com/flxrnc
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-01"
+  - name: "抖音用户 65402523599"
+    url: https://www.douyin.com/user/MS4wLjABAAAAGpIiEOYNCzp_w4fV_HPzz-dG3iRLHcfLUhZexITMmOs
+    platform: douyin
+    type: subscription_video
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-01"
+  - name: "抖音用户 2452377069433708"
+    url: https://www.douyin.com/user/MS4wLjABAAAAFpIsSQmt3sUwyOOeVhDxyflbncSILB8BgWk7S-GZJGU-Gv6hV2xzzl4JDcvIMotS
+    platform: douyin
+    type: subscription_video
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-01"
+  - name: "逛逛GitHub"
+    url: https://mp.weixin.qq.com/mp/appmsgalbum?__biz=MzUxNjg4NDEzNA==&action=getalbum&album_id=1339316622149992449
+    platform: wechat
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-01"
+  - name: "@tool_drop_1"
+    url: https://www.youtube.com/@tool_drop_1
+    platform: youtube
+    type: subscription_video
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-02"
+  - name: "@0xlangeai"
+    url: https://x.com/0xlangeai
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-02"
+  - name: "@rickybaba"
+    url: https://www.instagram.com/rickybaba
+    platform: instagram
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-02"
+  - name: "浙大猫学长"
+    url: https://www.douyin.com/user/MS4wLjABAAAA_gr4GldpYARx-VmGCOQrqhgxR4RNkMctuViE-QegVCvByxWkIHDaESG9tKagAY_H
+    platform: douyin
+    type: subscription_video
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-02"
+  - name: "思花"
+    url: https://www.xiaohongshu.com/user/profile/6041ed6c0000000001005c1f
+    platform: xhs
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-03"
+  - name: "月下词笺"
+    url: https://www.xiaohongshu.com/user/profile/5fd22fd90000000001002cb6
+    platform: xhs
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-03"
+  - name: "@finiyang"
+    url: https://x.com/finiyang
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-03"
+  - name: "@chrishkai"
+    url: https://x.com/chrishkai
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-03"
+  - name: "@ai_muzi"
+    url: https://x.com/ai_muzi
+    platform: x
+    type: subscription_auto
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-03"
+  - name: "抖音用户 89365606835"
+    url: https://www.douyin.com/user/MS4wLjABAAAAMIzXFBQz8ObH-kZZDwK7ERgjFg5bt78txy7h0Rh5UUY
+    platform: douyin
+    type: subscription_video
+    max_items: 15
+    enabled: true
+    added_at: "2026-12-05"

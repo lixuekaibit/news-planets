@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Flame, Search, X } from "lucide-react";
 import { api } from "../api/client";
 import type { NewsItem } from "../types";
+import { handleExternalLinkClick, resolveExternalHref } from "../utils/externalUrl";
 
 interface SearchModalProps {
   open: boolean;
@@ -80,9 +81,10 @@ export function SearchModal({ open, onClose }: SearchModalProps) {
             results.map((item) => (
               <a
                 key={item.id}
-                href={item.url}
+                href={resolveExternalHref(item.url, item.title_zh)}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => handleExternalLinkClick(e, item.url, item.title_zh)}
                 className="group block rounded-2xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/6 hover:border-sky-400/30 p-3.5 transition"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">

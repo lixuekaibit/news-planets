@@ -10,6 +10,7 @@ from app.config import settings
 from app.services import article_summarizer, cookie_alerts, douyin_cli_client
 from app.services.douyin_cli_client import (
     DouyinCliAuthError,
+    DouyinCliError,
     DouyinComment,
     clean_high_quality_text,
     extract_douyin_video_id,
@@ -222,8 +223,77 @@ async def test_run_douyin_cli_auth_error_detection(tmp_path, monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(douyin_cli_client.asyncio, "create_subprocess_exec", fake_exec)
+    douyin_cli_client.reset_cli_circuit()
     with pytest.raises(DouyinCliAuthError):
         await douyin_cli_client._run_douyin_cli(["video", "text", "--video-id", "1"])
+    assert douyin_cli_client.is_cli_circuit_open() is True
+    douyin_cli_client.reset_cli_circuit()
+
+
+@pytest.mark.asyncio
+async def test_cli_circuit_breaker_fast_fail_and_credential_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path / "cookies"))
+    fake_home = tmp_path / "home"
+    state_dir = fake_home / "Library" / "Application Support" / "douyin-open-cli"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    cli_script = tmp_path / "douyin-open-cli"
+    cli_script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    cli_script.chmod(0o755)
+    monkeypatch.setattr(settings, "douyin_cli_bin", str(cli_script))
+
+    douyin_cli_client.reset_cli_circuit()
+    cookie_alerts.record_cookie_alert("douyin_cli", "auth_expired", "expired")
+
+    calls = {"count": 0, "mode": "auth_fail"}
+
+    class FakeProc:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+            self.returncode = 1 if mode == "auth_fail" else 0
+
+        async def communicate(self):
+            if self.mode == "auth_fail":
+                payload = {"ok": False, "error": {"code": "AUTH_REQUIRED", "message": "login required"}}
+            else:
+                payload = {"ok": True, "data": {"data": {"high_quality_text": "恢复后的文本"}}}
+            return json.dumps(payload).encode("utf-8"), b""
+
+    async def fake_exec(*args, **kwargs):
+        calls["count"] += 1
+        return FakeProc(calls["mode"])
+
+    monkeypatch.setattr(douyin_cli_client.asyncio, "create_subprocess_exec", fake_exec)
+
+    # First call hits AUTH_REQUIRED and opens circuit immediately
+    with pytest.raises(DouyinCliAuthError) as exc_info:
+        await douyin_cli_client._run_douyin_cli(["video", "text", "--video-id", "1"])
+    assert exc_info.value.code == "AUTH_REQUIRED"
+    assert calls["count"] == 1
+    assert douyin_cli_client.is_cli_circuit_open() is True
+
+    # Second call fast-fails with CIRCUIT_OPEN without spawning subprocess (raises DouyinCliError, not AuthError)
+    with pytest.raises(DouyinCliError) as exc_info2:
+        await douyin_cli_client._run_douyin_cli(["video", "text", "--video-id", "1"])
+    assert not isinstance(exc_info2.value, DouyinCliAuthError)
+    assert exc_info2.value.code == "CIRCUIT_OPEN"
+    assert calls["count"] == 1
+
+    # Updating CLI state file mtime closes circuit for probe; success clears douyin_cli alert
+    import os
+    marker = state_dir / "auth-state.json"
+    marker.write_text("{}", encoding="utf-8")
+    future_ts = marker.stat().st_mtime + 10.0
+    os.utime(marker, (future_ts, future_ts))
+
+    calls["mode"] = "ok"
+    res = await douyin_cli_client._run_douyin_cli(["video", "text", "--video-id", "1"])
+    assert res["ok"] is True
+    assert calls["count"] == 2
+    assert douyin_cli_client.is_cli_circuit_open() is False
+    assert cookie_alerts.list_cookie_alerts() == []
+    douyin_cli_client.reset_cli_circuit()
 
 
 @pytest.mark.asyncio
@@ -274,3 +344,39 @@ async def test_article_summarizer_douyin_branch(tmp_path, monkeypatch):
     assert "太实用了" in captured_prompts[0]
     assert "这是抖音官方提取的高质量文稿内容。" in captured_prompts[0]
     assert item.url in md
+
+
+@pytest.mark.asyncio
+async def test_run_douyin_cli_unknown_command_does_not_trigger_auth_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path / "cookies"))
+    cli_script = tmp_path / "douyin-open-cli"
+    cli_script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    cli_script.chmod(0o755)
+    monkeypatch.setattr(settings, "douyin_cli_bin", str(cli_script))
+
+    class FakeProc:
+        returncode = 2
+
+        async def communicate(self):
+            payload = {
+                "ok": False,
+                "error": {
+                    "code": "INVALID_ARGUMENT",
+                    "message": 'unknown command "search" for "douyin-open-cli"',
+                },
+            }
+            return json.dumps(payload).encode("utf-8"), b""
+
+    async def fake_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(douyin_cli_client.asyncio, "create_subprocess_exec", fake_exec)
+    douyin_cli_client.reset_cli_circuit()
+
+    with pytest.raises(DouyinCliError) as exc_info:
+        await douyin_cli_client._run_douyin_cli(["search", "video", "--keyword", "AI"])
+    assert not isinstance(exc_info.value, DouyinCliAuthError)
+    assert exc_info.value.code == "INVALID_ARGUMENT"
+    assert "unknown command" in str(exc_info.value).lower()
+    assert cookie_alerts.list_cookie_alerts() == []
+    douyin_cli_client.reset_cli_circuit()

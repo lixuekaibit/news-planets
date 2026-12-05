@@ -238,7 +238,7 @@ def test_data_board_api_endpoints_and_auth(client: TestClient, data_env, monkeyp
     assert planets_res.status_code == 200
     data_planet = next(p for p in planets_res.json() if p["slug"] == "data")
     assert data_planet["source_names"] == ["斗鱼", "抖音热点", "YouTube 热门"]
-    assert data_planet["news_count"] == 15
+    assert data_planet["news_count"] == 10
 
     # Config endpoint
     cfg_res = client.get("/api/data/config", headers=headers)
@@ -251,7 +251,7 @@ def test_data_board_api_endpoints_and_auth(client: TestClient, data_env, monkeyp
         {"id": "zh_global", "name": "全球华语"},
         {"id": "us", "name": "美国"},
     ]
-    assert len(sources_json[1]["categories"]) == 6
+    assert [c["id"] for c in sources_json[1]["categories"]] == ["hot_board"]
     assert [c["id"] for c in sources_json[2]["categories"]] == [
         "film_animation",
         "people_blogs",
@@ -374,7 +374,48 @@ async def test_douyin_hot_board_with_ai_and_degradation(data_env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_douyin_keyword_hotspot_dedup_fallback_and_auth_error(data_env, monkeypatch):
+async def test_douyin_keyword_hotspot_dedup_fallback_and_auth_error(data_env, tmp_path, monkeypatch):
+    cfg_file = tmp_path / "douyin_keyword_tabs.yaml"
+    cfg_file.write_text(
+        """
+sources:
+  - id: douyin
+    name: 抖音热点
+    enabled: true
+    categories:
+      - id: ai_coding
+        name: AI 编程
+        provider: douyin_keyword_hotspot
+        params:
+          keywords:
+            - AI编程
+            - Agent开发
+          publish_time: 1
+          fallback_publish_time: 7
+          sort_type: 1
+          top_n: 20
+          detail_top_n: 5
+          include_ai_overview: true
+        archive_pattern: "douyin/hotspot_{date}_ai_coding.md"
+      - id: ai_visual
+        name: AI 视觉制作
+        provider: douyin_keyword_hotspot
+        params:
+          keywords:
+            - AI视频
+            - AI生图
+          publish_time: 1
+          fallback_publish_time: 7
+          sort_type: 1
+          top_n: 20
+          detail_top_n: 5
+          include_ai_overview: true
+        archive_pattern: "douyin/hotspot_{date}_ai_visual.md"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings, "data_tabs_config_path", str(cfg_file))
+
     def _make_item(item_id: str, digg: int, text: str = "") -> DouyinVideoItem:
         return DouyinVideoItem(
             item_id=item_id,
@@ -426,13 +467,58 @@ async def test_douyin_keyword_hotspot_dedup_fallback_and_auth_error(data_env, mo
     assert "<UNTRUSTED_DOUYIN_DATA>" in agy_prompts[0]
     assert "## 今日趋势速览" in res_ai.content_md
 
-    # Auth error propagates as DataProviderError
+    # Auth error automatically falls back to Playwright cookie search + AI overview (no 502, no global alert)
+    monkeypatch.setattr(settings, "cookies_dir", str(data_env / "cookies"))
+
     async def auth_fail(*args, **kwargs):
         raise DouyinCliAuthError("抖音 CLI 登录态已失效，请在终端执行 douyin-open-cli auth login 重新扫码授权。")
 
+    async def fake_pw_search(keywords, publish_time=1, sort_type=1, count=20):
+        return [
+            {
+                "item_id": "2001",
+                "title": "Playwright兜底热门视频",
+                "nickname": "兜底作者",
+                "digg_count": 6600,
+                "create_time": 1764800000,
+                "duration_ms": 50000,
+                "link": "https://www.douyin.com/video/2001",
+                "high_quality_text": "",
+            }
+        ]
+
     monkeypatch.setattr(data_board, "search_videos", auth_fail)
-    with pytest.raises(DataProviderError, match="douyin-open-cli auth login"):
-        await refresh_data_content("douyin", "ai_coding", "2026-12-04")
+    monkeypatch.setattr(data_board, "search_douyin_keywords_via_playwright", fake_pw_search)
+    res_pw = await refresh_data_content("douyin", "ai_coding", "2026-12-04")
+    assert res_pw.exists is True
+    assert res_pw.is_fallback is False
+    assert "Cookie 兜底模式" in res_pw.content_md
+    assert "Playwright兜底热门视频" in res_pw.content_md
+    assert "## 今日趋势速览" in res_pw.content_md
+
+    # Dual-channel failure degrades to existing historical archive without overwriting disk (no 502)
+    async def pw_fail(*args, **kwargs):
+        raise data_board.DouyinSearchFallbackError("cookie invalid", cookie_issue=True)
+
+    monkeypatch.setattr(data_board, "search_douyin_keywords_via_playwright", pw_fail)
+    archive_file = data_env / "douyin" / "hotspot_2026-12-04_ai_coding.md"
+    original_disk_content = archive_file.read_text(encoding="utf-8")
+
+    res_tier3 = await refresh_data_content("douyin", "ai_coding", "2026-12-05")
+    assert res_tier3.exists is True
+    assert res_tier3.is_fallback is True
+    assert res_tier3.actual_date == "2026-12-04"
+    assert "降级提示" in res_tier3.content_md
+    assert "Playwright兜底热门视频" in res_tier3.content_md
+    assert archive_file.read_text(encoding="utf-8") == original_disk_content
+
+    # Dual-channel failure with no historical archive returns readable status page (no 502)
+    res_empty_tier3 = await refresh_data_content("douyin", "ai_visual", "2026-12-05")
+    assert res_empty_tier3.exists is True
+    assert res_empty_tier3.is_fallback is True
+    assert res_empty_tier3.actual_date is None
+    assert "暂未获取到最新数据" in res_empty_tier3.content_md
+    assert not (data_env / "douyin" / "hotspot_2026-12-05_ai_visual.md").exists()
 
 
 @pytest.mark.asyncio

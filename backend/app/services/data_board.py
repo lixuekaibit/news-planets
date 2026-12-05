@@ -24,6 +24,7 @@ from app.schemas import (
     DataSourceOut,
 )
 from app.services.article_summarizer import _run_agy_markdown
+from app.services.cookie_alerts import record_cookie_alert
 from app.services.douyin_cli_client import (
     DouyinCliAuthError,
     DouyinCliError,
@@ -31,7 +32,13 @@ from app.services.douyin_cli_client import (
     DouyinVideoItem,
     fetch_video_comments,
     fetch_video_text,
+    get_cli_circuit_reason,
+    is_cli_circuit_open,
     search_videos,
+)
+from app.services.douyin_fetcher import (
+    DouyinSearchFallbackError,
+    search_douyin_keywords_via_playwright,
 )
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -59,6 +66,21 @@ class DataTabNotFoundError(KeyError):
 
 class DataProviderError(RuntimeError):
     """Raised when a data provider fails to fetch or parse upstream data."""
+
+
+class DouyinDualChannelUnavailableError(DataProviderError):
+    """Raised when both douyin-open-cli and Playwright cookie fallback are unavailable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cli_error: str = "",
+        fallback_error: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.cli_error = cli_error
+        self.fallback_error = fallback_error
 
 
 @dataclass(frozen=True)
@@ -846,25 +868,28 @@ async def fetch_douyin_hot_board(target_date: str, params: dict[str, Any]) -> st
 
     top_count = min(detail_top_n, len(hot_entries))
     if top_count > 0:
-        rep_results = await asyncio.gather(
-            *(_fetch_rep(i, str(hot_entries[i].get("word") or "").strip()) for i in range(top_count))
-        )
-        valid_videos: list[DouyinVideoItem] = []
-        idx_map: list[int] = []
-        for idx, vid in rep_results:
-            if vid is not None:
-                idx_map.append(idx)
-                valid_videos.append(vid)
-        if valid_videos:
-            enriched, auth_err = await _enrich_douyin_items(
-                valid_videos,
-                detail_top_n=len(valid_videos),
-                comment_page_size=5,
+        if is_cli_circuit_open():
+            cli_degraded = True
+        else:
+            rep_results = await asyncio.gather(
+                *(_fetch_rep(i, str(hot_entries[i].get("word") or "").strip()) for i in range(top_count))
             )
-            if auth_err:
-                cli_degraded = True
-            for orig_idx, enriched_vid in zip(idx_map, enriched):
-                rep_videos[orig_idx] = enriched_vid
+            valid_videos: list[DouyinVideoItem] = []
+            idx_map: list[int] = []
+            for idx, vid in rep_results:
+                if vid is not None:
+                    idx_map.append(idx)
+                    valid_videos.append(vid)
+            if valid_videos:
+                enriched, auth_err = await _enrich_douyin_items(
+                    valid_videos,
+                    detail_top_n=len(valid_videos),
+                    comment_page_size=5,
+                )
+                if auth_err:
+                    cli_degraded = True
+                for orig_idx, enriched_vid in zip(idx_map, enriched):
+                    rep_videos[orig_idx] = enriched_vid
 
     exported_at = datetime.now(_get_tz()).strftime("%Y-%m-%d %H:%M:%S")
     md_lines = [
@@ -973,8 +998,29 @@ def _merge_dedup_videos(batches: list[list[DouyinVideoItem]]) -> list[DouyinVide
     return sorted(by_id.values(), key=lambda x: x.digg_count, reverse=True)
 
 
+def _playwright_rows_to_video_items(rows: list[dict[str, Any]]) -> list[DouyinVideoItem]:
+    items: list[DouyinVideoItem] = []
+    for row in rows:
+        item_id = str(row.get("item_id") or "").strip()
+        if not item_id:
+            continue
+        items.append(
+            DouyinVideoItem(
+                item_id=item_id,
+                title=str(row.get("title") or f"抖音视频 {item_id}").strip(),
+                nickname=str(row.get("nickname") or "未知作者").strip(),
+                digg_count=int(row.get("digg_count") or 0),
+                create_time=int(row.get("create_time") or 0),
+                duration_ms=int(row.get("duration_ms") or 0),
+                link=str(row.get("link") or f"https://www.douyin.com/video/{item_id}"),
+                high_quality_text=str(row.get("high_quality_text") or ""),
+            )
+        )
+    return items
+
+
 async def fetch_douyin_keyword_hotspot(target_date: str, params: dict[str, Any]) -> str:
-    """Fetch and synthesize Douyin keyword hotspot videos via douyin-open-cli."""
+    """Fetch and synthesize Douyin keyword hotspot videos with CLI primary + Playwright cookie fallback."""
     raw_keywords = params.get("keywords") or []
     keywords = [str(k).strip() for k in raw_keywords if str(k).strip()]
     if not keywords:
@@ -988,7 +1034,12 @@ async def fetch_douyin_keyword_hotspot(target_date: str, params: dict[str, Any])
     detail_top_n = max(0, int(params.get("detail_top_n") or 5))
     include_ai = bool(params.get("include_ai_overview", True))
 
-    async def _search_all(pt: int) -> list[DouyinVideoItem]:
+    async def _search_all_cli(pt: int) -> list[DouyinVideoItem]:
+        if is_cli_circuit_open():
+            raise DouyinCliError(
+                get_cli_circuit_reason() or "抖音 CLI 熔断冷却中，已自动切换备用通道。",
+                code="CIRCUIT_OPEN",
+            )
         results = await asyncio.gather(
             *(search_videos(kw, publish_time=pt, sort_type=sort_type, count=top_n) for kw in keywords),
             return_exceptions=True,
@@ -997,37 +1048,89 @@ async def fetch_douyin_keyword_hotspot(target_date: str, params: dict[str, Any])
         last_err: Exception | None = None
         for res in results:
             if isinstance(res, DouyinCliAuthError):
-                raise DataProviderError(str(res)) from res
+                raise res
             if isinstance(res, Exception):
                 last_err = res
                 continue
             batches.append(res)
         if not batches and last_err is not None:
-            raise DataProviderError(f"抖音关键词检索失败: {last_err}") from last_err
+            raise last_err
         return _merge_dedup_videos(batches)
 
-    merged = await _search_all(publish_time)
+    async def _search_all_playwright(pt: int) -> list[DouyinVideoItem]:
+        rows = await search_douyin_keywords_via_playwright(
+            keywords,
+            publish_time=pt,
+            sort_type=sort_type,
+            count=top_n,
+        )
+        return _merge_dedup_videos([_playwright_rows_to_video_items(rows)])
+
+    used_playwright_fallback = False
+    cli_degraded_enrichment = False
+
+    try:
+        merged = await _search_all_cli(publish_time)
+    except (DouyinCliAuthError, DouyinCliError) as cli_exc:
+        used_playwright_fallback = True
+        try:
+            merged = await _search_all_playwright(publish_time)
+        except Exception as pw_exc:
+            if isinstance(cli_exc, DouyinCliAuthError):
+                record_cookie_alert(
+                    "douyin_cli",
+                    "auth_expired",
+                    "抖音 CLI 登录态已失效，请在终端执行 douyin-open-cli auth login 重新扫码授权。",
+                )
+            raise DouyinDualChannelUnavailableError(
+                f"抖音热点双通道均不可用（CLI: {cli_exc}；Cookie 兜底: {pw_exc}）",
+                cli_error=str(cli_exc),
+                fallback_error=str(pw_exc),
+            ) from pw_exc
+
     window_desc = f"近 {publish_time} 天"
 
     if len(merged) < top_n and fallback_publish_time and fallback_publish_time > publish_time:
-        fallback_items = await _search_all(fallback_publish_time)
-        merged = _merge_dedup_videos([merged, fallback_items])
-        window_desc = f"近 {publish_time} 天（不足部分已由近 {fallback_publish_time} 天补齐）"
+        fallback_items: list[DouyinVideoItem] = []
+        if used_playwright_fallback:
+            try:
+                fallback_items = await _search_all_playwright(fallback_publish_time)
+            except Exception:
+                fallback_items = []
+        else:
+            try:
+                fallback_items = await _search_all_cli(fallback_publish_time)
+            except (DouyinCliAuthError, DouyinCliError):
+                used_playwright_fallback = True
+                try:
+                    fallback_items = await _search_all_playwright(fallback_publish_time)
+                except Exception:
+                    fallback_items = []
+        if fallback_items:
+            merged = _merge_dedup_videos([merged, fallback_items])
+            window_desc = f"近 {publish_time} 天（不足部分已由近 {fallback_publish_time} 天补齐）"
 
     top_items = merged[:top_n]
     if not top_items:
+        if used_playwright_fallback:
+            raise DouyinDualChannelUnavailableError(
+                f"关键词（{', '.join(keywords)}）在 Cookie 兜底模式下暂未检索到视频结果",
+                cli_error="douyin-open-cli 不可用",
+                fallback_error="检索结果为空",
+            )
         raise DataProviderError(f"关键词（{', '.join(keywords)}）在指定时间窗口内暂无视频结果")
 
-    try:
-        top_items, auth_expired = await _enrich_douyin_items(
-            top_items,
-            detail_top_n=min(detail_top_n, len(top_items)),
-            comment_page_size=8,
-        )
-        if auth_expired:
-            raise DataProviderError("抖音 CLI 登录态已失效，请在终端执行 douyin-open-cli auth login 重新扫码授权。")
-    except DouyinCliAuthError as exc:
-        raise DataProviderError(str(exc)) from exc
+    if not used_playwright_fallback:
+        try:
+            top_items, auth_expired = await _enrich_douyin_items(
+                top_items,
+                detail_top_n=min(detail_top_n, len(top_items)),
+                comment_page_size=8,
+            )
+            if auth_expired:
+                cli_degraded_enrichment = True
+        except DouyinCliAuthError:
+            cli_degraded_enrichment = True
 
     exported_at = datetime.now(_get_tz()).strftime("%Y-%m-%d %H:%M:%S")
     md_lines = [
@@ -1035,8 +1138,17 @@ async def fetch_douyin_keyword_hotspot(target_date: str, params: dict[str, Any])
         f"- **检索关键词**：{', '.join(keywords)}",
         f"- **时间窗口**：{window_desc}",
         f"- **导出时间**：{exported_at}",
-        f"- **收录条数**：Top {len(top_items)}\n",
+        f"- **收录条数**：Top {len(top_items)}",
     ]
+    if used_playwright_fallback:
+        md_lines.append(
+            "- **提示**：当前为 Cookie 兜底模式（`douyin-open-cli` 暂不可用或登录已过期），展示实时检索结果与精简 AI 洞察，不含视频字幕与热评。"
+        )
+    elif cli_degraded_enrichment:
+        md_lines.append(
+            "- **提示**：`douyin-open-cli` 详情补充暂不可用，已自动跳过字幕与热评抓取并保留榜单与精简洞察。"
+        )
+    md_lines.append("")
 
     top_detail_count = min(detail_top_n, len(top_items))
     detail_payload = [
@@ -1582,6 +1694,27 @@ def _get_refresh_lock(
     return lock
 
 
+def _build_douyin_degraded_status_markdown(
+    category_name: str,
+    target_date: str,
+    exc: DouyinDualChannelUnavailableError,
+) -> str:
+    lines = [
+        f"# {category_name} · 暂未获取到最新数据（{target_date}）",
+        "",
+        "> **降级提示**：抖音热点主通道（`douyin-open-cli`）与 Cookie 兜底通道当前均不可用，且本地暂无该分类的历史归档。",
+        "",
+        "## 当前状态",
+        f"- **主通道（douyin-open-cli）**：{exc.cli_error or '暂不可用或登录已过期'}",
+        f"- **备用通道（Playwright + douyin.txt）**：{exc.fallback_error or '暂不可用'}",
+        "",
+        "## 恢复方式（任选其一即可恢复）",
+        "1. 更新 `backend/data/cookies/douyin.txt`（推荐，导出浏览器最新抖音 Cookie 后覆盖文件并重新刷新）。",
+        "2. 在终端执行 `douyin-open-cli auth login` 重新扫码授权（恢复后可额外获取视频字幕与热评洞察）。",
+    ]
+    return "\n".join(lines)
+
+
 async def refresh_data_content(
     source_id: str,
     category_id: str,
@@ -1602,11 +1735,74 @@ async def refresh_data_content(
     if provider_fn is None:
         raise DataProviderError(f"Unknown data provider: {cat.provider}")
 
-    merged_params = {**cat.params, **(region.params if region else {})}
+    merged_params = {
+        **cat.params,
+        **(region.params if region else {}),
+    }
     lock = _get_refresh_lock(src.id, cat.id, resolved_region_id, clean_date)
     async with lock:
-        content_md = await provider_fn(clean_date, merged_params)
-        _atomic_write_text(target_path, content_md)
+        try:
+            content_md = await provider_fn(clean_date, merged_params)
+            _atomic_write_text(target_path, content_md)
+        except DouyinDualChannelUnavailableError as exc:
+            found_path: Path | None = None
+            actual_date: str | None = None
+            is_fallback = True
+            if target_path.is_file():
+                found_path = target_path
+                actual_date = clean_date
+                is_fallback = False
+            else:
+                archive_root = Path(settings.md_archive_dir).resolve()
+                fallback = _find_latest_fallback_file(
+                    cat.archive_pattern,
+                    target_path.parent,
+                    archive_root,
+                    region_id=resolved_region_id,
+                )
+                if fallback is not None:
+                    found_path, actual_date = fallback
+                    is_fallback = True
+
+            if found_path is not None:
+                archived_md = found_path.read_text(encoding="utf-8")
+                banner = (
+                    f"> **降级提示**：抖音热点实时通道暂不可用（主通道与 Cookie 兜底均未取到新数据），"
+                    f"以下展示最近一次归档内容（{actual_date}），原归档文件未被覆盖。\n"
+                    f"> 恢复方式：更新 `backend/data/cookies/douyin.txt` 或在终端执行 `douyin-open-cli auth login` 后重试刷新。\n\n"
+                )
+                return DataContentOut(
+                    source_id=src.id,
+                    source_name=src.name,
+                    category_id=cat.id,
+                    category_name=cat.name,
+                    region_id=resolved_region_id,
+                    region_name=resolved_region_name,
+                    requested_date=clean_date,
+                    actual_date=actual_date,
+                    is_fallback=is_fallback,
+                    exists=True,
+                    content_md=banner + archived_md,
+                    md_path=str(found_path),
+                    updated_at=_format_mtime_iso(found_path),
+                )
+
+            status_md = _build_douyin_degraded_status_markdown(cat.name, clean_date, exc)
+            return DataContentOut(
+                source_id=src.id,
+                source_name=src.name,
+                category_id=cat.id,
+                category_name=cat.name,
+                region_id=resolved_region_id,
+                region_name=resolved_region_name,
+                requested_date=clean_date,
+                actual_date=None,
+                is_fallback=True,
+                exists=True,
+                content_md=status_md,
+                md_path=None,
+                updated_at=None,
+            )
 
     return DataContentOut(
         source_id=src.id,

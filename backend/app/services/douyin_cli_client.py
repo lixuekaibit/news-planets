@@ -6,13 +6,14 @@ import logging
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from app.config import settings
-from app.services.cookie_alerts import record_cookie_alert
+from app.services.cookie_alerts import clear_cookie_alert, record_cookie_alert
 from app.services.douyin_fetcher import is_douyin_url
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,96 @@ _CLI_SEMAPHORE = asyncio.Semaphore(4)
 _BYTED_IMAGE_URL_RE = re.compile(r"https?://[^\s\"'<>()\[\]]*byted\.org[^\s\"'<>()\[\]]*", re.IGNORECASE)
 _VIDEO_ID_RE = re.compile(r"/(?:share/)?(?:video|note)/(\d+)")
 _AUTH_ERROR_CODES = {"AUTH_REQUIRED", "AUTH_REFRESH_FAILED"}
+
+_CLI_CIRCUIT_COOLDOWN_SECONDS = 600.0
+_CLI_FAILURE_THRESHOLD = 2
+_cli_circuit_open_until: float = 0.0
+_cli_circuit_reason: str = ""
+_cli_consecutive_failures: int = 0
+_cli_cred_mtime_snapshot: float = 0.0
+
+
+def _get_cli_credential_mtime() -> float:
+    """Return latest mtime across known douyin-open-cli state directories."""
+    home = Path.home()
+    candidates = (
+        home / "Library" / "Application Support" / "douyin-open-cli",
+        home / ".config" / "douyin-open-cli",
+        home / ".local" / "share" / "douyin-open-cli",
+    )
+    latest = 0.0
+    for base in candidates:
+        try:
+            if not base.exists():
+                continue
+            latest = max(latest, base.stat().st_mtime)
+            if base.is_dir():
+                for child in base.iterdir():
+                    try:
+                        latest = max(latest, child.stat().st_mtime)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return latest
+
+
+def reset_cli_circuit() -> None:
+    """Reset in-memory douyin-open-cli circuit breaker state."""
+    global _cli_circuit_open_until, _cli_circuit_reason, _cli_consecutive_failures, _cli_cred_mtime_snapshot
+    _cli_circuit_open_until = 0.0
+    _cli_circuit_reason = ""
+    _cli_consecutive_failures = 0
+    _cli_cred_mtime_snapshot = 0.0
+
+
+def is_cli_circuit_open() -> bool:
+    """Return True when douyin-open-cli is in cooldown and should be skipped immediately."""
+    global _cli_circuit_open_until, _cli_circuit_reason, _cli_consecutive_failures, _cli_cred_mtime_snapshot
+    if _cli_circuit_open_until <= 0.0:
+        return False
+    now = time.monotonic()
+    if now >= _cli_circuit_open_until:
+        _cli_circuit_open_until = 0.0
+        _cli_consecutive_failures = 0
+        return False
+    current_mtime = _get_cli_credential_mtime()
+    if current_mtime > _cli_cred_mtime_snapshot:
+        logger.info("Detected douyin-open-cli state update; closing circuit breaker for probe.")
+        _cli_circuit_open_until = 0.0
+        _cli_consecutive_failures = 0
+        _cli_cred_mtime_snapshot = current_mtime
+        return False
+    return True
+
+
+def get_cli_circuit_reason() -> str:
+    return _cli_circuit_reason
+
+
+def _record_cli_success() -> None:
+    global _cli_circuit_open_until, _cli_circuit_reason, _cli_consecutive_failures, _cli_cred_mtime_snapshot
+    was_degraded = _cli_circuit_open_until > 0.0 or _cli_consecutive_failures > 0 or bool(_cli_circuit_reason)
+    _cli_circuit_open_until = 0.0
+    _cli_circuit_reason = ""
+    _cli_consecutive_failures = 0
+    _cli_cred_mtime_snapshot = _get_cli_credential_mtime()
+    if was_degraded:
+        clear_cookie_alert("douyin_cli")
+
+
+def _record_cli_failure(reason: str, *, auth_error: bool = False) -> None:
+    global _cli_circuit_open_until, _cli_circuit_reason, _cli_consecutive_failures, _cli_cred_mtime_snapshot
+    _cli_consecutive_failures += 1
+    if auth_error or _cli_consecutive_failures >= _CLI_FAILURE_THRESHOLD:
+        _cli_circuit_open_until = time.monotonic() + _CLI_CIRCUIT_COOLDOWN_SECONDS
+        _cli_circuit_reason = reason
+        _cli_cred_mtime_snapshot = _get_cli_credential_mtime()
+        logger.warning(
+            "Opening douyin-open-cli circuit breaker for %.0fs (%s)",
+            _CLI_CIRCUIT_COOLDOWN_SECONDS,
+            reason,
+        )
 
 
 class DouyinCliError(RuntimeError):
@@ -172,8 +263,15 @@ def _extract_error_info(payload: dict[str, Any]) -> tuple[str, str, int | None]:
 
 
 async def _run_douyin_cli(args: list[str], timeout: float | None = None) -> dict[str, Any]:
+    if is_cli_circuit_open():
+        raise DouyinCliError(
+            get_cli_circuit_reason() or "抖音 CLI 熔断冷却中，已自动切换备用通道。",
+            code="CIRCUIT_OPEN",
+        )
+
     cli_bin = resolve_douyin_cli_bin()
     if not cli_bin:
+        _record_cli_failure("douyin-open-cli executable not found", auth_error=False)
         raise DouyinCliError("douyin-open-cli executable not found")
 
     effective_timeout = float(timeout if timeout is not None else settings.douyin_cli_timeout_seconds)
@@ -194,10 +292,14 @@ async def _run_douyin_cli(args: list[str], timeout: float | None = None) -> dict
             )
         except asyncio.TimeoutError as exc:
             await _terminate_proc(proc)
-            raise DouyinCliError(f"douyin-open-cli timed out after {effective_timeout:.0f}s") from exc
+            msg = f"douyin-open-cli timed out after {effective_timeout:.0f}s"
+            _record_cli_failure(msg, auth_error=False)
+            raise DouyinCliError(msg) from exc
         except OSError as exc:
             await _terminate_proc(proc)
-            raise DouyinCliError(f"Failed to execute douyin-open-cli: {exc}") from exc
+            msg = f"Failed to execute douyin-open-cli: {exc}"
+            _record_cli_failure(msg, auth_error=False)
+            raise DouyinCliError(msg) from exc
 
     stdout_text = stdout_bytes.decode("utf-8", errors="ignore")
     stderr_text = stderr_bytes.decode("utf-8", errors="ignore").strip()
@@ -206,25 +308,38 @@ async def _run_douyin_cli(args: list[str], timeout: float | None = None) -> dict
     if stdout_text.strip():
         try:
             payload = _parse_cli_json(stdout_text)
-        except DouyinCliError:
+        except DouyinCliError as exc:
             if proc.returncode == 0:
+                _record_cli_failure(str(exc), auth_error=False)
                 raise
 
     if payload is not None:
         code, message, err_no = _extract_error_info(payload)
+        if code == "INVALID_ARGUMENT" and "unknown command" in message.lower():
+            detail = message or stderr_text or f"exit code {proc.returncode}"
+            _record_cli_failure(detail, auth_error=False)
+            raise DouyinCliError(detail, err_no=err_no, code=code)
         if code in _AUTH_ERROR_CODES:
+            msg = "抖音 CLI 登录态已失效，请在终端执行 douyin-open-cli auth login 重新扫码授权。"
+            _record_cli_failure(msg, auth_error=True)
             raise DouyinCliAuthError(
-                "抖音 CLI 登录态已失效，请在终端执行 douyin-open-cli auth login 重新扫码授权。",
+                msg,
                 err_no=err_no,
                 code=code,
             )
         if proc.returncode != 0 or payload.get("ok") is False or code or (err_no is not None and err_no != 0):
             detail = message or stderr_text or f"exit code {proc.returncode}"
+            if err_no != 28001007:
+                _record_cli_failure(detail, auth_error=False)
             raise DouyinCliError(detail, err_no=err_no, code=code)
+        _record_cli_success()
         return payload
 
     if proc.returncode != 0:
-        raise DouyinCliError(stderr_text or f"douyin-open-cli exited with code {proc.returncode}")
+        detail = stderr_text or f"douyin-open-cli exited with code {proc.returncode}"
+        _record_cli_failure(detail, auth_error=False)
+        raise DouyinCliError(detail)
+    _record_cli_failure("douyin-open-cli returned empty output", auth_error=False)
     raise DouyinCliError("douyin-open-cli returned empty output")
 
 

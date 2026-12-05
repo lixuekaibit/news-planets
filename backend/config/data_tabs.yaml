@@ -27,7 +27,7 @@ sources:
         archive_pattern: "douyu/personal_ranking_{date}_year.md"
   - id: douyin
     name: 抖音热点
-    description: 抖音每日官方热榜与垂类关键词热点洞察
+    description: 抖音每日官方实时热榜
     enabled: true
     categories:
       - id: hot_board
@@ -38,81 +38,6 @@ sources:
           detail_top_n: 5
           include_ai_overview: true
         archive_pattern: "douyin/hot_board_{date}.md"
-      - id: ai_coding
-        name: AI 编程
-        provider: douyin_keyword_hotspot
-        params:
-          keywords:
-            - AI编程
-            - Agent开发
-            - vibe coding
-          publish_time: 1
-          fallback_publish_time: 7
-          sort_type: 1
-          top_n: 20
-          detail_top_n: 5
-          include_ai_overview: true
-        archive_pattern: "douyin/hotspot_{date}_ai_coding.md"
-      - id: ai_visual
-        name: AI 视觉制作
-        provider: douyin_keyword_hotspot
-        params:
-          keywords:
-            - AI视频
-            - AI生图
-            - AI剪辑
-          publish_time: 1
-          fallback_publish_time: 7
-          sort_type: 1
-          top_n: 20
-          detail_top_n: 5
-          include_ai_overview: true
-        archive_pattern: "douyin/hotspot_{date}_ai_visual.md"
-      - id: ai_tools_news
-        name: AI 工具与行业
-        provider: douyin_keyword_hotspot
-        params:
-          keywords:
-            - AI工具
-            - AI开源项目
-            - AI行业热点
-          publish_time: 1
-          fallback_publish_time: 7
-          sort_type: 1
-          top_n: 20
-          detail_top_n: 5
-          include_ai_overview: true
-        archive_pattern: "douyin/hotspot_{date}_ai_tools_news.md"
-      - id: creative_assets
-        name: 创意与素材
-        provider: douyin_keyword_hotspot
-        params:
-          keywords:
-            - 视频素材
-            - 图片素材
-            - 创意视频
-          publish_time: 1
-          fallback_publish_time: 7
-          sort_type: 1
-          top_n: 20
-          detail_top_n: 5
-          include_ai_overview: true
-        archive_pattern: "douyin/hotspot_{date}_creative_assets.md"
-      - id: entertainment
-        name: 娱乐影视
-        provider: douyin_keyword_hotspot
-        params:
-          keywords:
-            - 影视解说
-            - 热歌推荐
-            - 明星动态
-          publish_time: 1
-          fallback_publish_time: 7
-          sort_type: 1
-          top_n: 20
-          detail_top_n: 5
-          include_ai_overview: true
-        archive_pattern: "douyin/hotspot_{date}_entertainment.md"
   - id: youtube
     name: YouTube 热门
     description: YouTube 近 24 小时新发热门视频榜单（YouTube Data API v3）

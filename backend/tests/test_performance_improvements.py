@@ -27,16 +27,16 @@ from app.services.storage import (
 
 def test_parsed_daily_fetch_hours_and_status_schedule(monkeypatch):
     default_cfg = Settings(
-        daily_fetch_hours="11,23",
+        daily_fetch_hours="11,20",
         daily_fetch_hour=11,
     )
-    assert default_cfg.parsed_daily_fetch_hours == [11, 23]
+    assert default_cfg.parsed_daily_fetch_hours == [11, 20]
 
     noisy_cfg = Settings(
-        daily_fetch_hours=" 23 , 11 , 11 , bad , -1 , 24 , 0 ",
+        daily_fetch_hours=" 20 , 11 , 11 , bad , -1 , 24 , 0 ",
         daily_fetch_hour=9,
     )
-    assert noisy_cfg.parsed_daily_fetch_hours == [0, 11, 23]
+    assert noisy_cfg.parsed_daily_fetch_hours == [0, 11, 20]
 
     fallback_cfg = Settings(
         daily_fetch_hours=" , nope , 99 ",
@@ -46,7 +46,7 @@ def test_parsed_daily_fetch_hours_and_status_schedule(monkeypatch):
 
     monkeypatch.setattr(settings, "app_access_token", "")
     monkeypatch.setattr(settings, "trust_cloudflare_access", False)
-    monkeypatch.setattr(settings, "daily_fetch_hours", "11,23")
+    monkeypatch.setattr(settings, "daily_fetch_hours", "11,20")
     monkeypatch.setattr(settings, "daily_fetch_hour", 11)
     monkeypatch.setattr(settings, "daily_fetch_minute", 0)
     monkeypatch.setattr(settings, "scheduler_timezone", "Asia/Shanghai")
@@ -55,7 +55,7 @@ def test_parsed_daily_fetch_hours_and_status_schedule(monkeypatch):
     with TestClient(app) as tc:
         res = tc.get("/api/status")
     assert res.status_code == 200
-    assert res.json()["schedule"] == "每日 11:00、23:00 (Asia/Shanghai)"
+    assert res.json()["schedule"] == "每日 11:00、20:00 (Asia/Shanghai)"
 
 
 def test_disk_lru_cache_put_get_eviction_and_security(tmp_path: Path):

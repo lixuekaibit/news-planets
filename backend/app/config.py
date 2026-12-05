@@ -34,7 +34,7 @@ class Settings(BaseSettings):
 
     # Scheduler
     daily_fetch_hour: int = 11
-    daily_fetch_hours: str = "11,23"
+    daily_fetch_hours: str = "11,20"
     daily_fetch_minute: int = 0
     scheduler_timezone: str = "Asia/Shanghai"
     detail_pregen_concurrency: int = 2

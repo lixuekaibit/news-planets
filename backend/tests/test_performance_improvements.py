@@ -419,3 +419,103 @@ def test_schedule_pregen_for_items_dedup_concurrency_and_persistence(monkeypatch
             db.query(NewsItem).filter(NewsItem.id.in_(created_ids)).delete(synchronize_session=False)
             db.commit()
         db.close()
+
+
+def test_run_daily_fetch_pregens_only_subscriptions(monkeypatch):
+    from app.models import FetchRun
+    from app.services import pipeline
+
+    init_db()
+    db = SessionLocal()
+    created_item_ids: list[int] = []
+    created_run_ids: list[int] = []
+    try:
+        sync_sources_from_yaml(db)
+        sub_planet = db.query(Planet).filter(Planet.slug == "subscriptions").first()
+        world_planet = db.query(Planet).filter(Planet.slug == "world-news").first()
+        assert sub_planet is not None
+        assert world_planet is not None
+
+        digest_date = pipeline.current_digest_date()
+        sub_item = NewsItem(
+            planet_id=sub_planet.id,
+            digest_date=digest_date,
+            source_name="TestSub",
+            url="https://example.com/pregen-sub-only",
+            url_hash=compute_url_hash("https://example.com/pregen-sub-only"),
+            original_title="Sub Item",
+            title_zh="Sub Item",
+            summary_zh="Summary",
+            content_type="article",
+            hot_score=90,
+            tags_json=json.dumps([]),
+            ai_processed=True,
+        )
+        world_item = NewsItem(
+            planet_id=world_planet.id,
+            digest_date=digest_date,
+            source_name="TestWorld",
+            url="https://example.com/pregen-world-skip",
+            url_hash=compute_url_hash("https://example.com/pregen-world-skip"),
+            original_title="World Item",
+            title_zh="World Item",
+            summary_zh="Summary",
+            content_type="article",
+            hot_score=90,
+            tags_json=json.dumps([]),
+            ai_processed=True,
+        )
+        db.add(sub_item)
+        db.add(world_item)
+        db.commit()
+        db.refresh(sub_item)
+        db.refresh(world_item)
+        created_item_ids.extend([sub_item.id, world_item.id])
+
+        monkeypatch.setattr(pipeline, "sync_sources_from_yaml", lambda _db: None)
+
+        async def _fake_fetch_source(*args, **kwargs):
+            return []
+
+        monkeypatch.setattr(pipeline, "fetch_source", _fake_fetch_source)
+
+        scheduled_calls: list[list[int]] = []
+        monkeypatch.setattr(
+            pipeline,
+            "schedule_pregen_for_items",
+            lambda ids: scheduled_calls.append(list(ids)) or len(ids),
+        )
+
+        status1, _, run1 = asyncio.run(pipeline.run_daily_fetch(trigger_type="scheduled", force=True))
+        if run1 is not None:
+            created_run_ids.append(run1.id)
+        assert status1 == "ok"
+        assert len(scheduled_calls) == 1
+        assert sub_item.id in scheduled_calls[0]
+        assert world_item.id not in scheduled_calls[0]
+
+        scheduled_calls.clear()
+        status2, _, run2 = asyncio.run(
+            pipeline.run_daily_fetch(trigger_type="manual", force=True, planet_slug="world-news")
+        )
+        if run2 is not None:
+            created_run_ids.append(run2.id)
+        assert status2 == "ok"
+        assert scheduled_calls == []
+    finally:
+        if created_item_ids:
+            db.query(NewsItem).filter(NewsItem.id.in_(created_item_ids)).delete(
+                synchronize_session=False
+            )
+        if created_run_ids:
+            db.query(FetchRun).filter(FetchRun.id.in_(created_run_ids)).delete(
+                synchronize_session=False
+            )
+        db.commit()
+        db.close()
+
+
+def test_default_settings_agy_model_and_effort():
+    cfg = Settings(_env_file=None)
+    assert cfg.agy_model == "gemini-4-hydrogen-medium"
+    assert cfg.agy_effort == "medium"

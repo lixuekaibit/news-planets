@@ -12,6 +12,7 @@ from app.config import settings
 from app.models import NewsItem, NewsSource, Planet
 from app.services import cookie_alerts
 from app.services.article_summarizer import fetch_subscription_article_markdown
+from app.services.storage import reset_storage_for_tests
 from app.services.instagram_fetcher import (
     extract_instagram_shortcode,
     extract_instagram_username,
@@ -342,68 +343,71 @@ def test_fetch_subscription_auto_routes_instagram(monkeypatch):
 
 def test_instagram_article_markdown_download_and_archive(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    reset_storage_for_tests()
+    try:
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 2048
 
-    fake_jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 2048
+        async def fake_detail(url: str, source_name: str = ""):
+            return ("Full IG caption text", ["https://cdn.example.com/photo.jpg"], False)
 
-    async def fake_detail(url: str, source_name: str = ""):
-        return ("Full IG caption text", ["https://cdn.example.com/photo.jpg"], False)
+        monkeypatch.setattr(
+            "app.services.article_summarizer.fetch_instagram_post_detail",
+            fake_detail,
+        )
 
-    monkeypatch.setattr(
-        "app.services.article_summarizer.fetch_instagram_post_detail",
-        fake_detail,
-    )
+        class _FakeResp:
+            def __init__(self):
+                self.headers = {"content-type": "image/jpeg"}
+                self.content = fake_jpg
 
-    class _FakeResp:
-        def __init__(self):
-            self.headers = {"content-type": "image/jpeg"}
-            self.content = fake_jpg
+            def raise_for_status(self):
+                return None
 
-        def raise_for_status(self):
-            return None
+        class _FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
 
-    class _FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
-            pass
+            async def __aenter__(self):
+                return self
 
-        async def __aenter__(self):
-            return self
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
+            async def get(self, url: str, **kwargs):
+                return _FakeResp()
 
-        async def get(self, url: str, **kwargs):
-            return _FakeResp()
+        monkeypatch.setattr("app.services.article_summarizer.httpx.AsyncClient", _FakeAsyncClient)
 
-    monkeypatch.setattr("app.services.article_summarizer.httpx.AsyncClient", _FakeAsyncClient)
+        planet = Planet(
+            id=6,
+            slug="subscriptions",
+            name="我的订阅",
+            english_name="Subscriptions",
+            color_primary="#38bdf8",
+            sort_order=6,
+        )
+        item = NewsItem(
+            id=901,
+            planet_id=6,
+            source_name="natgeo",
+            url="https://www.instagram.com/p/IG901/",
+            url_hash="hash901",
+            original_title="IG Post",
+            title_zh="IG 图文测试",
+            raw_excerpt="short",
+            summary_zh="summary",
+            digest_date="2026-12-02",
+            published_at=datetime.now(timezone.utc),
+            content_type="article",
+        )
 
-    planet = Planet(
-        id=6,
-        slug="subscriptions",
-        name="我的订阅",
-        english_name="Subscriptions",
-        color_primary="#38bdf8",
-        sort_order=6,
-    )
-    item = NewsItem(
-        id=901,
-        planet_id=6,
-        source_name="natgeo",
-        url="https://www.instagram.com/p/IG901/",
-        url_hash="hash901",
-        original_title="IG Post",
-        title_zh="IG 图文测试",
-        raw_excerpt="short",
-        summary_zh="summary",
-        digest_date="2026-12-02",
-        published_at=datetime.now(timezone.utc),
-        content_type="article",
-    )
-
-    md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
-    assert "Full IG caption text" in md
-    assert "![Instagram 配图](assets/2026-12-02_IG_图文测试_901/img_01.jpg)" in md
-    assert "[点击阅读原文](https://www.instagram.com/p/IG901/)" in md
-    assert Path(saved_path).is_file()
+        md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
+        assert "Full IG caption text" in md
+        assert "![Instagram 配图](assets/2026-12-02_IG_图文测试_901/img_01.jpg)" in md
+        assert "[点击阅读原文](https://www.instagram.com/p/IG901/)" in md
+        assert (tmp_path / saved_path).is_file()
+    finally:
+        reset_storage_for_tests()
 
 
 def test_instagram_missing_cookie_records_alert(tmp_path: Path, monkeypatch):

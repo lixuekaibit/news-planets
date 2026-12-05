@@ -7,6 +7,7 @@ import mimetypes
 import re
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
@@ -25,6 +26,7 @@ from app.services.douyin_fetcher import is_douyin_url
 from app.services.fetcher import USER_AGENT
 from app.services.instagram_fetcher import fetch_instagram_post_detail, is_instagram_url
 from app.services.source_loader import is_safe_http_url
+from app.services.storage import get_storage, normalize_rel_path
 from app.services.x_fetcher import fetch_x_tweet_detail, is_x_url
 from app.services.xhs_fetcher import fetch_xhs_note_detail, is_xhs_url
 
@@ -86,17 +88,15 @@ def sanitize_filename(title: str, max_len: int = 64) -> str:
     return cleaned
 
 
-def build_media_url(local_path: str | Path | None) -> str | None:
-    """Convert a local file path under md_archive_dir to /api/media/file?path=..."""
-    if not local_path:
-        return None
+def build_media_url(path_or_rel: str | Path | None) -> str | None:
+    """Convert a relative archive path or legacy local path to /api/media/file?path=..."""
     try:
-        archive_root = Path(settings.md_archive_dir).resolve()
-        target = Path(local_path).resolve()
-        rel = target.relative_to(archive_root)
-    except (ValueError, OSError):
+        rel = normalize_rel_path(path_or_rel)
+    except ValueError:
         return None
-    return f"/api/media/file?path={quote(rel.as_posix())}"
+    if not rel:
+        return None
+    return f"/api/media/file?path={quote(rel)}"
 
 
 def rewrite_markdown_media_urls(markdown_text: str, md_path: str | Path | None) -> str:
@@ -105,11 +105,13 @@ def rewrite_markdown_media_urls(markdown_text: str, md_path: str | Path | None) 
         return markdown_text
 
     try:
-        archive_root = Path(settings.md_archive_dir).resolve()
-        md_parent = Path(md_path).resolve().parent
-        rel_dir = md_parent.relative_to(archive_root).as_posix()
-    except (ValueError, OSError):
+        rel_md = normalize_rel_path(md_path)
+    except ValueError:
         return markdown_text
+    if not rel_md:
+        return markdown_text
+
+    rel_dir = Path(rel_md).parent.as_posix()
 
     pattern = re.compile(r"(!\[[^\]]*\]\()([^)\s]+)(\))")
 
@@ -125,16 +127,12 @@ def rewrite_markdown_media_urls(markdown_text: str, md_path: str | Path | None) 
     return pattern.sub(_replace, markdown_text)
 
 
-def save_markdown_archive(item: NewsItem, markdown_text: str) -> str:
+async def save_markdown_archive(item: NewsItem, markdown_text: str) -> str:
     source_dir_name = resolve_xdownloader_source(item.url, item.source_name)
-    target_dir = Path(settings.md_archive_dir) / source_dir_name
-    target_dir.mkdir(parents=True, exist_ok=True)
-
     safe_title = sanitize_filename(item.title_zh or item.original_title)
-    filename = f"{item.digest_date}_{safe_title}_{item.id}.md"
-    file_path = target_dir / filename
-    file_path.write_text(markdown_text, encoding="utf-8")
-    return str(file_path)
+    rel_path = f"{source_dir_name}/{item.digest_date}_{safe_title}_{item.id}.md"
+    await get_storage().write_text(rel_path, markdown_text)
+    return rel_path
 
 
 def is_google_news_url(url: str) -> bool:
@@ -444,10 +442,10 @@ async def _download_article_images(
     client: httpx.AsyncClient,
     image_urls: list[str],
     article_url: str,
-    assets_dir: Path,
+    source_dir_name: str,
     rel_prefix: str,
 ) -> dict[str, str]:
-    """Download unique article images into assets_dir and return {url: relative_md_path}."""
+    """Download unique article images into storage and return {url: relative_md_path}."""
     url_to_rel: dict[str, str] = {}
     unique_urls: list[str] = []
     for u in image_urls:
@@ -459,7 +457,7 @@ async def _download_article_images(
     if not unique_urls:
         return url_to_rel
 
-    assets_dir.mkdir(parents=True, exist_ok=True)
+    storage = get_storage()
     idx = 1
     for img_url in unique_urls:
         try:
@@ -481,7 +479,12 @@ async def _download_article_images(
 
             ext = _guess_image_ext(img_url, ctype)
             filename = f"img_{idx:02d}{ext}"
-            (assets_dir / filename).write_bytes(data)
+            mime_type = ctype.split(";")[0].strip() or None
+            await storage.write_bytes(
+                f"{source_dir_name}/{rel_prefix}/{filename}",
+                data,
+                mime_type=mime_type,
+            )
             url_to_rel[img_url] = f"{rel_prefix}/{filename}"
             idx += 1
         except Exception as exc:
@@ -494,12 +497,10 @@ async def fetch_subscription_article_markdown(
     item: NewsItem,
     planet: Planet,
 ) -> tuple[str, str]:
-    """Fetch subscription article HTML, download images locally, and convert to Markdown."""
+    """Fetch subscription article HTML, download images to storage, and convert to Markdown."""
     source_dir_name = resolve_xdownloader_source(item.url, item.source_name)
-    target_dir = Path(settings.md_archive_dir) / source_dir_name
     safe_title = sanitize_filename(item.title_zh or item.original_title)
     asset_folder_name = f"{item.digest_date}_{safe_title}_{item.id}"
-    assets_dir = target_dir / "assets" / asset_folder_name
     rel_prefix = f"assets/{asset_folder_name}"
 
     cookies = load_httpx_cookies(item.url, item.source_name)
@@ -518,7 +519,7 @@ async def fetch_subscription_article_markdown(
                         headers={"User-Agent": USER_AGENT},
                     ) as client:
                         url_to_rel = await _download_article_images(
-                            client, image_urls, item.url, assets_dir, rel_prefix
+                            client, image_urls, item.url, source_dir_name, rel_prefix
                         )
                 except Exception as exc:
                     logger.info("Failed to download X tweet images for %s: %s", item.url, exc)
@@ -535,11 +536,11 @@ async def fetch_subscription_article_markdown(
                     x_blocks.append(f"![推文配图]({url_to_rel[img_url]})")
 
             md = _ensure_source_link_footer("\n\n".join(x_blocks), item.url)
-            saved_path = save_markdown_archive(item, md)
+            saved_path = await save_markdown_archive(item, md)
             return md, saved_path
 
         fallback_md = _build_fallback_markdown(item, planet, "")
-        saved_path = save_markdown_archive(item, fallback_md)
+        saved_path = await save_markdown_archive(item, fallback_md)
         return fallback_md, saved_path
 
     if is_instagram_url(item.url):
@@ -556,7 +557,7 @@ async def fetch_subscription_article_markdown(
                         headers={"User-Agent": USER_AGENT},
                     ) as client:
                         url_to_rel = await _download_article_images(
-                            client, image_urls, item.url, assets_dir, rel_prefix
+                            client, image_urls, item.url, source_dir_name, rel_prefix
                         )
                 except Exception as exc:
                     logger.info("Failed to download Instagram images for %s: %s", item.url, exc)
@@ -573,11 +574,11 @@ async def fetch_subscription_article_markdown(
                     ig_blocks.append(f"![Instagram 配图]({url_to_rel[img_url]})")
 
             md = _ensure_source_link_footer("\n\n".join(ig_blocks), item.url)
-            saved_path = save_markdown_archive(item, md)
+            saved_path = await save_markdown_archive(item, md)
             return md, saved_path
 
         fallback_md = _build_fallback_markdown(item, planet, "")
-        saved_path = save_markdown_archive(item, fallback_md)
+        saved_path = await save_markdown_archive(item, fallback_md)
         return fallback_md, saved_path
 
     if is_xhs_url(item.url):
@@ -594,7 +595,7 @@ async def fetch_subscription_article_markdown(
                         headers={"User-Agent": USER_AGENT},
                     ) as client:
                         url_to_rel = await _download_article_images(
-                            client, image_urls, item.url, assets_dir, rel_prefix
+                            client, image_urls, item.url, source_dir_name, rel_prefix
                         )
                 except Exception as exc:
                     logger.info("Failed to download Xiaohongshu images for %s: %s", item.url, exc)
@@ -611,11 +612,11 @@ async def fetch_subscription_article_markdown(
                     xhs_blocks.append(f"![小红书配图]({url_to_rel[img_url]})")
 
             md = _ensure_source_link_footer("\n\n".join(xhs_blocks), item.url)
-            saved_path = save_markdown_archive(item, md)
+            saved_path = await save_markdown_archive(item, md)
             return md, saved_path
 
         fallback_md = _build_fallback_markdown(item, planet, "")
-        saved_path = save_markdown_archive(item, fallback_md)
+        saved_path = await save_markdown_archive(item, fallback_md)
         return fallback_md, saved_path
 
     html_text = ""
@@ -659,7 +660,7 @@ async def fetch_subscription_article_markdown(
                                 found_imgs.append(src)
 
                         url_to_rel = await _download_article_images(
-                            client, found_imgs, item.url, assets_dir, rel_prefix
+                            client, found_imgs, item.url, source_dir_name, rel_prefix
                         )
 
                         blocks: list[str] = [
@@ -728,13 +729,13 @@ async def fetch_subscription_article_markdown(
 
                         if len(blocks) > 2:
                             md = _ensure_source_link_footer("\n\n".join(blocks), item.url)
-                            saved_path = save_markdown_archive(item, md)
+                            saved_path = await save_markdown_archive(item, md)
                             return md, saved_path
         except Exception as exc:
             logger.info("Subscription article HTML fetch failed for %s: %s", item.url, exc)
 
     fallback_md = _build_fallback_markdown(item, planet, "")
-    saved_path = save_markdown_archive(item, fallback_md)
+    saved_path = await save_markdown_archive(item, fallback_md)
     return fallback_md, saved_path
 
 
@@ -848,23 +849,29 @@ def _clean_subtitle_text(raw_sub: str) -> str:
     return "\n".join(lines)[:8000]
 
 
-def _resolve_video_target(item: NewsItem) -> tuple[Path, str]:
+def _resolve_video_target(item: NewsItem) -> tuple[str, str]:
     source_dir_name = resolve_xdownloader_source(item.url, item.source_name)
-    target_dir = Path(settings.md_archive_dir) / source_dir_name
     safe_title = sanitize_filename(item.title_zh or item.original_title)
     stem = f"{item.digest_date}_{safe_title}_{item.id}"
-    return target_dir, stem
+    return source_dir_name, stem
 
 
-def find_existing_video_path(item: NewsItem) -> str | None:
-    """Return an already-downloaded video file path on disk for this item, if present."""
-    target_dir, stem = _resolve_video_target(item)
-    if not target_dir.is_dir():
-        return None
-    for candidate in sorted(target_dir.glob(f"{stem}.*")):
-        if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
-            return str(candidate)
+async def _find_existing_video_rel_path(source_dir_name: str, stem: str) -> str | None:
+    entries = await get_storage().list_dir(source_dir_name)
+    prefix = f"{stem}."
+    for entry in sorted(entries, key=lambda e: e.rel_path):
+        if entry.mime_type == "inode/directory":
+            continue
+        name = Path(entry.rel_path).name
+        if name.startswith(prefix) and Path(name).suffix.lower() in VIDEO_EXTENSIONS:
+            return entry.rel_path
     return None
+
+
+async def find_existing_video_path(item: NewsItem) -> str | None:
+    """Return an already-downloaded video relative path in storage for this item, if present."""
+    source_dir_name, stem = _resolve_video_target(item)
+    return await _find_existing_video_rel_path(source_dir_name, stem)
 
 
 async def _terminate_subprocess(proc: asyncio.subprocess.Process | None) -> None:
@@ -944,17 +951,18 @@ async def _download_video_file(
     item_id: int,
     url: str,
     source_name: str,
-    target_dir: Path,
+    source_dir_name: str,
     stem: str,
 ) -> str | None:
-    """Download original-quality mp4 video via yt-dlp without resolution or size limits."""
+    """Download original-quality mp4 video via yt-dlp to staging dir and upload to storage."""
     ytdlp_exe = shutil.which(settings.ytdlp_bin)
     if not ytdlp_exe or not is_safe_http_url(url):
         return None
 
-    target_dir.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(settings.staging_tmp_dir) / f"item_{item_id}_{uuid.uuid4().hex[:8]}"
+    staging_dir.mkdir(parents=True, exist_ok=True)
     cookie_args = build_ytdlp_cookie_args(url, source_name)
-    output_template = str(target_dir / f"{stem}.%(ext)s")
+    output_template = str(staging_dir / f"{stem}.%(ext)s")
     concurrent_fragments = str(max(1, settings.video_download_concurrent_fragments))
     dl_cmd = [
         ytdlp_exe,
@@ -973,50 +981,59 @@ async def _download_video_file(
     ]
     proc: asyncio.subprocess.Process | None = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *dl_cmd,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr_bytes = await asyncio.wait_for(
-            proc.communicate(),
-            timeout=settings.video_download_timeout_seconds,
-        )
-        if proc.returncode != 0:
-            err_tail = stderr_bytes.decode("utf-8", errors="ignore").strip()[-400:]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *dl_cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=settings.video_download_timeout_seconds,
+            )
+            if proc.returncode != 0:
+                err_tail = stderr_bytes.decode("utf-8", errors="ignore").strip()[-400:]
+                logger.warning(
+                    "yt-dlp video download exited %s for item %s (%s): %s",
+                    proc.returncode,
+                    item_id,
+                    url,
+                    err_tail or "no stderr",
+                )
+        except asyncio.CancelledError:
+            await _terminate_subprocess(proc)
+            raise
+        except Exception as exc:
+            await _terminate_subprocess(proc)
             logger.warning(
-                "yt-dlp video download exited %s for item %s (%s): %s",
-                proc.returncode,
+                "yt-dlp video download failed for item %s (%s): %s: %s",
                 item_id,
                 url,
-                err_tail or "no stderr",
+                type(exc).__name__,
+                exc or f"timeout={settings.video_download_timeout_seconds}s",
             )
-    except asyncio.CancelledError:
-        await _terminate_subprocess(proc)
-        raise
-    except Exception as exc:
-        await _terminate_subprocess(proc)
-        logger.warning(
-            "yt-dlp video download failed for item %s (%s): %s: %s",
-            item_id,
-            url,
-            type(exc).__name__,
-            exc or f"timeout={settings.video_download_timeout_seconds}s",
-        )
 
-    for candidate in sorted(target_dir.glob(f"{stem}.*")):
-        if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
-            remuxed = await _remux_mp4_faststart(candidate)
-            return str(remuxed)
-    return None
+        for candidate in sorted(staging_dir.glob(f"{stem}.*")):
+            if candidate.suffix.lower() in VIDEO_EXTENSIONS and candidate.is_file():
+                remuxed = await _remux_mp4_faststart(candidate)
+                mime_type, _ = mimetypes.guess_type(remuxed.name)
+                rel_path = f"{source_dir_name}/{remuxed.name}"
+                meta = await get_storage().upload_file(
+                    remuxed,
+                    rel_path,
+                    mime_type=mime_type or "video/mp4",
+                    delete_source=True,
+                )
+                return meta.rel_path
+        return None
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def schedule_video_download(item: NewsItem) -> bool:
     """Start a deduplicated background yt-dlp download for a video item."""
     if not shutil.which(settings.ytdlp_bin) or not is_safe_http_url(item.url):
-        return False
-    if find_existing_video_path(item):
         return False
     existing_task = _video_download_tasks.get(item.id)
     if existing_task is not None and not existing_task.done():
@@ -1025,12 +1042,16 @@ def schedule_video_download(item: NewsItem) -> bool:
     item_id = item.id
     url = item.url
     source_name = item.source_name
-    target_dir, stem = _resolve_video_target(item)
+    source_dir_name, stem = _resolve_video_target(item)
 
     async def _runner() -> None:
         try:
+            existing = await _find_existing_video_rel_path(source_dir_name, stem)
+            if existing:
+                await asyncio.to_thread(_persist_video_path, item_id, existing)
+                return
             logger.info("Background video download started for item %s (%s)", item_id, url)
-            downloaded = await _download_video_file(item_id, url, source_name, target_dir, stem)
+            downloaded = await _download_video_file(item_id, url, source_name, source_dir_name, stem)
             if downloaded:
                 await asyncio.to_thread(_persist_video_path, item_id, downloaded)
                 logger.info("Background video download completed for item %s: %s", item_id, downloaded)
@@ -1103,7 +1124,7 @@ async def _generate_video_markdown(
     item: NewsItem,
     planet: Planet,
 ) -> tuple[str, str, bool, str | None]:
-    video_path = find_existing_video_path(item)
+    video_path = await find_existing_video_path(item)
     if not video_path:
         schedule_video_download(item)
 
@@ -1155,12 +1176,12 @@ async def _generate_video_markdown(
     raw_md = await _run_agy_markdown(prompt)
     if raw_md:
         final_md = _ensure_source_link_footer(raw_md, item.url)
-        saved_path = save_markdown_archive(item, final_md)
+        saved_path = await save_markdown_archive(item, final_md)
         return final_md, saved_path, True, video_path
 
     combined_text = "\n\n".join(part for part in (post_text, subtitle_text) if part)
     fallback_md = _build_fallback_markdown(item, planet, combined_text)
-    saved_path = save_markdown_archive(item, fallback_md)
+    saved_path = await save_markdown_archive(item, fallback_md)
     return fallback_md, saved_path, False, video_path
 
 
@@ -1209,9 +1230,9 @@ async def generate_detailed_markdown(
         raw_md = await _run_agy_markdown(prompt)
         if raw_md:
             final_md = _ensure_source_link_footer(raw_md, item.url)
-            saved_path = save_markdown_archive(item, final_md)
+            saved_path = await save_markdown_archive(item, final_md)
             return final_md, saved_path, True, None
 
         md = _build_fallback_markdown(item, planet, article_text)
-        saved_path = save_markdown_archive(item, md)
+        saved_path = await save_markdown_archive(item, md)
         return md, saved_path, False, None

@@ -298,7 +298,7 @@ export function PlanetNewsFeed({
                     : "正在抓取原文与图片并生成 Markdown…"}
                 </p>
                 <p className="mt-1.5 text-xs text-slate-400">
-                  生成后将自动按 xDownloder 规则归档到本地目录，下次点击秒开
+                  生成后将自动按 xDownloder 规则归档保存，下次点击秒开
                 </p>
               </div>
             ) : detailError ? (

@@ -26,6 +26,7 @@ from app.services.cookie_store import (
 )
 from app.services.fetcher import RawNewsCandidate, compute_url_hash
 from app.services.source_loader import sync_sources_from_yaml
+from app.services.storage import reset_storage_for_tests
 from app.services.subscription_fetcher import (
     compute_content_fingerprint,
     fetch_subscription_auto,
@@ -111,6 +112,7 @@ def test_is_within_recent_two_days():
 
 def test_subscription_article_image_download_and_rewrite(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    reset_storage_for_tests()
 
     fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 2048
     html_body = (
@@ -158,7 +160,7 @@ def test_subscription_article_image_download_and_rewrite(tmp_path: Path, monkeyp
     )
 
     md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
-    saved_file = Path(saved_path)
+    saved_file = tmp_path / saved_path
     assert saved_file.is_file()
     assert "](assets/2026-11-30_测试订阅图文_999/img_01.png)" in md
 
@@ -172,6 +174,7 @@ def test_subscription_article_image_download_and_rewrite(tmp_path: Path, monkeyp
 
 def test_media_file_endpoint_image_range_and_traversal(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    reset_storage_for_tests()
     monkeypatch.setattr(settings, "app_access_token", "")
     monkeypatch.setattr(settings, "trust_cloudflare_access", False)
 
@@ -921,6 +924,7 @@ def test_fetch_subscription_article_markdown_blocks_wechat_captcha_without_cachi
     tmp_path: Path, monkeypatch
 ):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    reset_storage_for_tests()
 
     captcha_html = (
         "<html><body><p>当前环境异常，完成验证后即可继续访问</p>"
@@ -994,6 +998,7 @@ def test_fetch_article_full_text_returns_empty_on_wechat_captcha(monkeypatch):
 
 def test_media_file_video_range_capping_and_head(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
+    reset_storage_for_tests()
     monkeypatch.setattr(settings, "video_range_chunk_bytes", 16)
     monkeypatch.setattr(settings, "app_access_token", "")
     monkeypatch.setattr(settings, "trust_cloudflare_access", False)

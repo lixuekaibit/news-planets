@@ -8,6 +8,7 @@ import pytest
 
 from app.config import settings
 from app.services import article_summarizer, cookie_alerts, douyin_cli_client
+from app.services.storage import reset_storage_for_tests
 from app.services.douyin_cli_client import (
     DouyinCliAuthError,
     DouyinCliError,
@@ -299,6 +300,7 @@ async def test_cli_circuit_breaker_fast_fail_and_credential_recovery(tmp_path, m
 @pytest.mark.asyncio
 async def test_article_summarizer_douyin_branch(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path / "res"))
+    reset_storage_for_tests()
 
     item = SimpleNamespace(
         id=101,
@@ -313,7 +315,10 @@ async def test_article_summarizer_douyin_branch(tmp_path, monkeypatch):
     )
     planet = SimpleNamespace(slug="subscriptions", name="我的订阅")
 
-    monkeypatch.setattr(article_summarizer, "find_existing_video_path", lambda _it: None)
+    async def fake_find_video(_it):
+        return None
+
+    monkeypatch.setattr(article_summarizer, "find_existing_video_path", fake_find_video)
     monkeypatch.setattr(article_summarizer, "schedule_video_download", lambda _it: True)
 
     async def fail_if_called(_it):
@@ -339,7 +344,7 @@ async def test_article_summarizer_douyin_branch(tmp_path, monkeypatch):
 
     md, saved_path, ai_ok, _ = await article_summarizer._generate_video_markdown(item, planet)
     assert ai_ok is True
-    assert Path(saved_path).is_file()
+    assert (tmp_path / "res" / saved_path).is_file()
     assert "热门评论与作者回复" in captured_prompts[0]
     assert "太实用了" in captured_prompts[0]
     assert "这是抖音官方提取的高质量文稿内容。" in captured_prompts[0]

@@ -5,6 +5,8 @@ import json
 import os
 import re
 import tempfile
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +42,7 @@ from app.services.douyin_fetcher import (
     DouyinSearchFallbackError,
     search_douyin_keywords_via_playwright,
 )
+from app.services.storage import StorageBackend, StoredFileMeta, get_storage, normalize_rel_path
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _REGION_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -111,6 +114,26 @@ class DataSourceConfig:
 DataProviderFn = Callable[[str, dict[str, Any]], Awaitable[str]]
 
 _refresh_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
+
+_DATA_CACHE_MAX_ENTRIES = 64
+_DATA_CACHE_TTL_SECONDS = 600.0
+_data_content_cache: OrderedDict[tuple[str, str, str, str], tuple[float, DataContentOut]] = (
+    OrderedDict()
+)
+
+
+def clear_data_cache() -> None:
+    """Clear the in-memory data board content cache (primarily for tests)."""
+    _data_content_cache.clear()
+
+
+def _invalidate_data_cache(source_id: str, category_id: str, region_id: str | None) -> None:
+    region_key = region_id or ""
+    stale_keys = [
+        k for k in _data_content_cache if k[0] == source_id and k[1] == category_id and k[2] == region_key
+    ]
+    for k in stale_keys:
+        _data_content_cache.pop(k, None)
 
 
 def _get_tz() -> ZoneInfo | timezone:
@@ -263,10 +286,10 @@ def _resolve_region(
     )
 
 
-def resolve_archive_path(
+def _resolve_archive_rel_path(
     archive_pattern: str, target_date: str, region_id: str | None = None
-) -> Path:
-    """Resolve archive_pattern against md_archive_dir while preventing path traversal."""
+) -> str:
+    """Resolve archive_pattern into a validated relative archive path."""
     clean_date = validate_date_str(target_date)
     if not archive_pattern or "\x00" in archive_pattern:
         raise ValueError("Invalid archive pattern")
@@ -284,8 +307,19 @@ def resolve_archive_path(
     if "\x00" in rel_str or Path(rel_str).is_absolute():
         raise ValueError("Archive pattern must be a relative path")
 
+    norm = normalize_rel_path(rel_str)
+    if not norm:
+        raise ValueError("Archive path cannot point to archive root")
+    return norm
+
+
+def resolve_archive_path(
+    archive_pattern: str, target_date: str, region_id: str | None = None
+) -> Path:
+    """Resolve archive_pattern against md_archive_dir while preventing path traversal."""
+    norm = _resolve_archive_rel_path(archive_pattern, target_date, region_id=region_id)
     archive_root = Path(settings.md_archive_dir).resolve()
-    target = (archive_root / rel_str).resolve()
+    target = (archive_root / norm).resolve()
     target.relative_to(archive_root)
     if target == archive_root:
         raise ValueError("Archive path cannot point to archive root")
@@ -300,29 +334,33 @@ def _build_filename_regex(pattern_name: str) -> re.Pattern[str]:
     return re.compile("^" + r"(?P<date>\d{4}-\d{2}-\d{2})".join(escaped) + "$")
 
 
-def _format_mtime_iso(file_path: Path) -> str:
-    return datetime.fromtimestamp(file_path.stat().st_mtime, tz=_get_tz()).isoformat()
+def _format_meta_mtime_iso(meta: StoredFileMeta | None) -> str | None:
+    if meta is None or meta.mtime is None:
+        return None
+    return meta.mtime.astimezone(_get_tz()).isoformat()
 
 
-def _find_latest_fallback_file(
+async def _find_latest_fallback_file(
+    storage: StorageBackend,
     archive_pattern: str,
-    parent_dir: Path,
-    archive_root: Path,
+    parent_rel_dir: str,
     region_id: str | None = None,
-) -> tuple[Path, str] | None:
-    if not parent_dir.is_dir():
+) -> tuple[StoredFileMeta, str] | None:
+    entries = await storage.list_dir(parent_rel_dir)
+    if not entries:
         return None
     pattern_name = Path(archive_pattern).name
     if region_id:
         pattern_name = pattern_name.replace("{region}", region_id)
     filename_regex = _build_filename_regex(pattern_name)
     best_date: str | None = None
-    best_path: Path | None = None
+    best_meta: StoredFileMeta | None = None
 
-    for entry in parent_dir.iterdir():
-        if not entry.is_file():
+    for entry in entries:
+        if entry.mime_type == "inode/directory":
             continue
-        match = filename_regex.match(entry.name)
+        entry_name = Path(entry.rel_path).name
+        match = filename_regex.match(entry_name)
         if not match:
             continue
         candidate_date = match.groupdict().get("date")
@@ -330,20 +368,18 @@ def _find_latest_fallback_file(
             continue
         try:
             validate_date_str(candidate_date)
-            resolved_entry = entry.resolve()
-            resolved_entry.relative_to(archive_root)
         except ValueError:
             continue
         if best_date is None or candidate_date > best_date:
             best_date = candidate_date
-            best_path = resolved_entry
+            best_meta = entry
 
-    if best_path is None or best_date is None:
+    if best_meta is None or best_date is None:
         return None
-    return best_path, best_date
+    return best_meta, best_date
 
 
-def read_data_content(
+async def read_data_content(
     source_id: str,
     category_id: str,
     target_date: str,
@@ -355,13 +391,75 @@ def read_data_content(
     region = _resolve_region(src, region_id)
     resolved_region_id = region.id if region else None
     resolved_region_name = region.name if region else None
-    exact_path = resolve_archive_path(
+
+    cache_key = (src.id, cat.id, resolved_region_id or "", clean_date)
+    now_mono = time.monotonic()
+    cached = _data_content_cache.get(cache_key)
+    if cached is not None:
+        cached_ts, cached_val = cached
+        if now_mono - cached_ts < _DATA_CACHE_TTL_SECONDS:
+            _data_content_cache.move_to_end(cache_key)
+            return cached_val
+        _data_content_cache.pop(cache_key, None)
+
+    exact_rel = _resolve_archive_rel_path(
         cat.archive_pattern, clean_date, region_id=resolved_region_id
     )
-    archive_root = Path(settings.md_archive_dir).resolve()
+    storage = get_storage()
+    exact_meta = await storage.stat(exact_rel)
 
-    if exact_path.is_file():
-        return DataContentOut(
+    result: DataContentOut | None = None
+    if exact_meta is not None and exact_meta.mime_type != "inode/directory":
+        content_md = await storage.read_text(exact_rel)
+        if content_md is not None:
+            result = DataContentOut(
+                source_id=src.id,
+                source_name=src.name,
+                category_id=cat.id,
+                category_name=cat.name,
+                region_id=resolved_region_id,
+                region_name=resolved_region_name,
+                requested_date=clean_date,
+                actual_date=clean_date,
+                is_fallback=False,
+                exists=True,
+                content_md=content_md,
+                md_path=exact_rel,
+                updated_at=_format_meta_mtime_iso(exact_meta),
+            )
+
+    if result is None:
+        parent_rel = Path(exact_rel).parent.as_posix()
+        if parent_rel == ".":
+            parent_rel = ""
+        fallback = await _find_latest_fallback_file(
+            storage,
+            cat.archive_pattern,
+            parent_rel,
+            region_id=resolved_region_id,
+        )
+        if fallback is not None:
+            fallback_meta, fallback_date = fallback
+            fb_content = await storage.read_text(fallback_meta.rel_path)
+            if fb_content is not None:
+                result = DataContentOut(
+                    source_id=src.id,
+                    source_name=src.name,
+                    category_id=cat.id,
+                    category_name=cat.name,
+                    region_id=resolved_region_id,
+                    region_name=resolved_region_name,
+                    requested_date=clean_date,
+                    actual_date=fallback_date,
+                    is_fallback=True,
+                    exists=True,
+                    content_md=fb_content,
+                    md_path=fallback_meta.rel_path,
+                    updated_at=_format_meta_mtime_iso(fallback_meta),
+                )
+
+    if result is None:
+        result = DataContentOut(
             source_id=src.id,
             source_name=src.name,
             category_id=cat.id,
@@ -369,53 +467,18 @@ def read_data_content(
             region_id=resolved_region_id,
             region_name=resolved_region_name,
             requested_date=clean_date,
-            actual_date=clean_date,
+            actual_date=None,
             is_fallback=False,
-            exists=True,
-            content_md=exact_path.read_text(encoding="utf-8"),
-            md_path=str(exact_path),
-            updated_at=_format_mtime_iso(exact_path),
+            exists=False,
+            content_md="",
+            md_path=None,
+            updated_at=None,
         )
 
-    fallback = _find_latest_fallback_file(
-        cat.archive_pattern,
-        exact_path.parent,
-        archive_root,
-        region_id=resolved_region_id,
-    )
-    if fallback is not None:
-        fallback_path, fallback_date = fallback
-        return DataContentOut(
-            source_id=src.id,
-            source_name=src.name,
-            category_id=cat.id,
-            category_name=cat.name,
-            region_id=resolved_region_id,
-            region_name=resolved_region_name,
-            requested_date=clean_date,
-            actual_date=fallback_date,
-            is_fallback=True,
-            exists=True,
-            content_md=fallback_path.read_text(encoding="utf-8"),
-            md_path=str(fallback_path),
-            updated_at=_format_mtime_iso(fallback_path),
-        )
-
-    return DataContentOut(
-        source_id=src.id,
-        source_name=src.name,
-        category_id=cat.id,
-        category_name=cat.name,
-        region_id=resolved_region_id,
-        region_name=resolved_region_name,
-        requested_date=clean_date,
-        actual_date=None,
-        is_fallback=False,
-        exists=False,
-        content_md="",
-        md_path=None,
-        updated_at=None,
-    )
+    _data_content_cache[cache_key] = (now_mono, result)
+    while len(_data_content_cache) > _DATA_CACHE_MAX_ENTRIES:
+        _data_content_cache.popitem(last=False)
+    return result
 
 
 def _format_duration(seconds: int | float | None) -> str:
@@ -1721,13 +1784,13 @@ async def refresh_data_content(
     target_date: str,
     region_id: str | None = None,
 ) -> DataContentOut:
-    """Fetch fresh data from configured provider, write atomically, and return content."""
+    """Fetch fresh data from configured provider, write to storage, and return content."""
     clean_date = validate_date_str(target_date)
     src, cat = _find_source_and_category(source_id, category_id)
     region = _resolve_region(src, region_id)
     resolved_region_id = region.id if region else None
     resolved_region_name = region.name if region else None
-    target_path = resolve_archive_path(
+    target_rel = _resolve_archive_rel_path(
         cat.archive_pattern, clean_date, region_id=resolved_region_id
     )
 
@@ -1739,33 +1802,38 @@ async def refresh_data_content(
         **cat.params,
         **(region.params if region else {}),
     }
+    storage = get_storage()
     lock = _get_refresh_lock(src.id, cat.id, resolved_region_id, clean_date)
     async with lock:
         try:
             content_md = await provider_fn(clean_date, merged_params)
-            _atomic_write_text(target_path, content_md)
+            written_meta = await storage.write_text(target_rel, content_md)
+            _invalidate_data_cache(src.id, cat.id, resolved_region_id)
         except DouyinDualChannelUnavailableError as exc:
-            found_path: Path | None = None
+            found_meta: StoredFileMeta | None = None
             actual_date: str | None = None
             is_fallback = True
-            if target_path.is_file():
-                found_path = target_path
+            exact_meta = await storage.stat(target_rel)
+            if exact_meta is not None and exact_meta.mime_type != "inode/directory":
+                found_meta = exact_meta
                 actual_date = clean_date
                 is_fallback = False
             else:
-                archive_root = Path(settings.md_archive_dir).resolve()
-                fallback = _find_latest_fallback_file(
+                parent_rel = Path(target_rel).parent.as_posix()
+                if parent_rel == ".":
+                    parent_rel = ""
+                fallback = await _find_latest_fallback_file(
+                    storage,
                     cat.archive_pattern,
-                    target_path.parent,
-                    archive_root,
+                    parent_rel,
                     region_id=resolved_region_id,
                 )
                 if fallback is not None:
-                    found_path, actual_date = fallback
+                    found_meta, actual_date = fallback
                     is_fallback = True
 
-            if found_path is not None:
-                archived_md = found_path.read_text(encoding="utf-8")
+            if found_meta is not None:
+                archived_md = (await storage.read_text(found_meta.rel_path)) or ""
                 banner = (
                     f"> **降级提示**：抖音热点实时通道暂不可用（主通道与 Cookie 兜底均未取到新数据），"
                     f"以下展示最近一次归档内容（{actual_date}），原归档文件未被覆盖。\n"
@@ -1783,8 +1851,8 @@ async def refresh_data_content(
                     is_fallback=is_fallback,
                     exists=True,
                     content_md=banner + archived_md,
-                    md_path=str(found_path),
-                    updated_at=_format_mtime_iso(found_path),
+                    md_path=found_meta.rel_path,
+                    updated_at=_format_meta_mtime_iso(found_meta),
                 )
 
             status_md = _build_douyin_degraded_status_markdown(cat.name, clean_date, exc)
@@ -1816,6 +1884,6 @@ async def refresh_data_content(
         is_fallback=False,
         exists=True,
         content_md=content_md,
-        md_path=str(target_path),
-        updated_at=_format_mtime_iso(target_path),
+        md_path=target_rel,
+        updated_at=_format_meta_mtime_iso(written_meta),
     )

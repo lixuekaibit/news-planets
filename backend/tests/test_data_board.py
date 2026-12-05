@@ -11,6 +11,7 @@ from app.services import data_board
 from app.services.data_board import (
     DataProviderError,
     DataTabNotFoundError,
+    clear_data_cache,
     get_data_config,
     read_data_content,
     refresh_data_content,
@@ -18,6 +19,7 @@ from app.services.data_board import (
 )
 from app.services.douyin_cli_client import DouyinCliAuthError, DouyinComment, DouyinVideoItem
 from app.services.source_loader import sync_sources_from_yaml
+from app.services.storage import reset_storage_for_tests
 
 
 @pytest.fixture()
@@ -25,7 +27,11 @@ def data_env(tmp_path, monkeypatch):
     archive_dir = tmp_path / "res"
     archive_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(settings, "md_archive_dir", str(archive_dir))
-    return archive_dir
+    clear_data_cache()
+    reset_storage_for_tests()
+    yield archive_dir
+    clear_data_cache()
+    reset_storage_for_tests()
 
 
 @pytest.fixture()
@@ -103,9 +109,10 @@ def test_resolve_archive_path_prevents_traversal(data_env):
         resolve_archive_path("douyu/personal_ranking_{date}_daily.md", "2026-99-99")
 
 
-def test_read_data_content_exact_fallback_and_empty(data_env):
+@pytest.mark.asyncio
+async def test_read_data_content_exact_fallback_and_empty(data_env):
     # Empty state
-    empty_res = read_data_content("douyu", "daily", "2026-12-01")
+    empty_res = await read_data_content("douyu", "daily", "2026-12-01")
     assert empty_res.exists is False
     assert empty_res.actual_date is None
     assert empty_res.is_fallback is False
@@ -114,12 +121,13 @@ def test_read_data_content_exact_fallback_and_empty(data_env):
     assert empty_res.updated_at is None
 
     # Create historical files and verify fallback picks latest
+    clear_data_cache()
     douyu_dir = data_env / "douyu"
     douyu_dir.mkdir(parents=True, exist_ok=True)
     (douyu_dir / "personal_ranking_2026-11-28_daily.md").write_text("# old", encoding="utf-8")
     (douyu_dir / "personal_ranking_2026-11-30_daily.md").write_text("# latest-fallback", encoding="utf-8")
 
-    fallback_res = read_data_content("douyu", "daily", "2026-12-01")
+    fallback_res = await read_data_content("douyu", "daily", "2026-12-01")
     assert fallback_res.exists is True
     assert fallback_res.is_fallback is True
     assert fallback_res.requested_date == "2026-12-01"
@@ -128,15 +136,16 @@ def test_read_data_content_exact_fallback_and_empty(data_env):
     assert fallback_res.updated_at is not None
 
     # Create exact target_date file
+    clear_data_cache()
     (douyu_dir / "personal_ranking_2026-12-01_daily.md").write_text("# today", encoding="utf-8")
-    exact_res = read_data_content("douyu", "daily", "2026-12-01")
+    exact_res = await read_data_content("douyu", "daily", "2026-12-01")
     assert exact_res.exists is True
     assert exact_res.is_fallback is False
     assert exact_res.actual_date == "2026-12-01"
     assert exact_res.content_md == "# today"
 
     with pytest.raises(DataTabNotFoundError):
-        read_data_content("unknown", "daily", "2026-12-01")
+        await read_data_content("unknown", "daily", "2026-12-01")
 
 
 @pytest.mark.asyncio

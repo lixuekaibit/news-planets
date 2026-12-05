@@ -280,7 +280,7 @@ async def fetch_douyin_user_timeline(
                 page = await context.new_page()
 
                 async def _handle_route(route: Any) -> None:
-                    if route.request.resource_type in ("image", "media", "font"):
+                    if route.request.resource_type in ("image", "media", "font", "stylesheet"):
                         await route.abort()
                     else:
                         await route.continue_()
@@ -304,7 +304,7 @@ async def fetch_douyin_user_timeline(
                 await page.goto(
                     target_url,
                     timeout=timeout_ms,
-                    wait_until="domcontentloaded",
+                    wait_until="commit",
                 )
 
                 # Wait briefly for XHR response, checking for anti-bot verification
@@ -527,7 +527,7 @@ async def search_douyin_keywords_via_playwright(
                 page = await context.new_page()
 
                 async def _handle_route(route: Any) -> None:
-                    if route.request.resource_type in ("image", "media", "font"):
+                    if route.request.resource_type in ("image", "media", "font", "stylesheet"):
                         await route.abort()
                     else:
                         await route.continue_()

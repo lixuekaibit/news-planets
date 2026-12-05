@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+import types
 from datetime import datetime, timedelta
 from http.cookiejar import Cookie, MozillaCookieJar
 from pathlib import Path
@@ -15,6 +17,7 @@ from app.models import NewsSource
 from app.services import cookie_alerts, subscription_fetcher
 from app.services.douyin_fetcher import (
     extract_douyin_sec_uid,
+    fetch_douyin_user_timeline,
     is_douyin_url,
     netscape_jar_to_playwright_cookies,
     parse_douyin_aweme_list,
@@ -355,3 +358,98 @@ def test_subscription_fetcher_routes_douyin_urls(monkeypatch):
         "subscription_video:https://www.douyin.com/user/MS4wLjABAAAA_test_uid",
         "subscription_auto:https://www.douyin.com/user/MS4wLjABAAAA_test_uid",
     ]
+
+
+def test_douyin_timeline_aborts_stylesheet_and_uses_commit_wait(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+    cookie_file = tmp_path / "douyin.txt"
+    cookie_file.write_text(
+        "# Netscape HTTP Cookie File\n.douyin.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tabc123\n",
+        encoding="utf-8",
+    )
+
+    route_actions: list[tuple[str, str]] = []
+    goto_calls: list[dict] = []
+
+    class _FakeRoute:
+        def __init__(self, resource_type: str):
+            self.request = types.SimpleNamespace(resource_type=resource_type)
+
+        async def abort(self):
+            route_actions.append((self.request.resource_type, "abort"))
+
+        async def continue_(self):
+            route_actions.append((self.request.resource_type, "continue"))
+
+    class _FakeResponse:
+        url = "https://www.douyin.com/aweme/v1/web/aweme/post/?sec_user_id=MS4wLjABAAAA_test_uid"
+
+        async def json(self):
+            return {"status_code": 0, "aweme_list": []}
+
+    class _FakePage:
+        def __init__(self):
+            self._route_handler = None
+            self._response_handlers = []
+
+        async def route(self, pattern: str, handler):
+            self._route_handler = handler
+
+        def on(self, event: str, handler):
+            if event == "response":
+                self._response_handlers.append(handler)
+
+        async def goto(self, url: str, **kwargs):
+            goto_calls.append({"url": url, **kwargs})
+            for rtype in ("image", "media", "font", "stylesheet", "xhr", "document"):
+                await self._route_handler(_FakeRoute(rtype))
+            for cb in self._response_handlers:
+                await cb(_FakeResponse())
+
+        async def title(self):
+            return "抖音"
+
+    class _FakeContext:
+        async def add_cookies(self, cookies):
+            return None
+
+        async def new_page(self):
+            return _FakePage()
+
+        async def close(self):
+            return None
+
+    class _FakeBrowser:
+        async def new_context(self, **kwargs):
+            return _FakeContext()
+
+        async def close(self):
+            return None
+
+    class _FakeChromium:
+        async def launch(self, **kwargs):
+            return _FakeBrowser()
+
+    class _FakePlaywrightCM:
+        async def __aenter__(self):
+            return types.SimpleNamespace(chromium=_FakeChromium())
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    fake_pw_module = types.ModuleType("playwright.async_api")
+    fake_pw_module.async_playwright = lambda: _FakePlaywrightCM()
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_pw_module)
+
+    items = asyncio.run(
+        fetch_douyin_user_timeline(_make_source(), "subscriptions", "我的订阅")
+    )
+    assert items == []
+    assert len(goto_calls) == 1
+    assert goto_calls[0]["wait_until"] == "commit"
+    assert ("stylesheet", "abort") in route_actions
+    assert ("image", "abort") in route_actions
+    assert ("media", "abort") in route_actions
+    assert ("font", "abort") in route_actions
+    assert ("xhr", "continue") in route_actions
+    assert ("document", "continue") in route_actions

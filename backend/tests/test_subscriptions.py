@@ -1133,3 +1133,102 @@ def test_remux_mp4_faststart_success_and_fallback(tmp_path: Path, monkeypatch):
     assert result_fail == video_path
     assert video_path.read_bytes() == original_bytes
     assert not video_path.with_name("clip.faststart.tmp.mp4").exists()
+
+
+def test_is_meaningful_subscription_item_cjk_and_short_noise():
+    # Chinese short titles (>= 4 CJK chars) are preserved
+    assert is_meaningful_subscription_item("那些绝美的诗句【五】") is True
+    assert is_meaningful_subscription_item("今日分享") is True
+
+    # Very short Chinese noise (<= 3 CJK chars) and short English noise are filtered
+    assert is_meaningful_subscription_item("打卡") is False
+    assert is_meaningful_subscription_item("早安呀") is False
+    assert is_meaningful_subscription_item("gm") is False
+    assert is_meaningful_subscription_item("RT @alice: https://t.co/xyz nice") is False
+
+    # Longer English content and video items are preserved
+    assert is_meaningful_subscription_item("OpenAI releases new model") is True
+    assert is_meaningful_subscription_item("gm", content_type="video") is True
+
+
+def test_curate_planet_news_keep_all_batches_and_backfills_missing(monkeypatch):
+    import json
+    import shutil
+    from app.services import ai_processor
+
+    monkeypatch.setattr(settings, "ai_enabled", True)
+    monkeypatch.setattr(shutil, "which", lambda _bin: "/usr/bin/agy")
+
+    candidates = [
+        RawNewsCandidate(
+            planet_id=6,
+            planet_slug="subscriptions",
+            planet_name="我的订阅",
+            source_name="XHS Sub",
+            url=f"https://www.xiaohongshu.com/explore/{i}",
+            url_hash=f"hash-{i}",
+            title=f"测试笔记标题 {i}",
+            excerpt=f"测试笔记摘要内容 {i}",
+            published_at=datetime(2026, 12, 5, 10, 0, tzinfo=timezone.utc),
+            base_score=50 + i,
+            content_type="article",
+        )
+        for i in range(30)
+    ]
+
+    batch_sizes: list[int] = []
+
+    class FakeProc:
+        def __init__(self, stdout_data: bytes):
+            self.returncode = 0
+            self._stdout_data = stdout_data
+
+        async def communicate(self):
+            return self._stdout_data, b""
+
+    async def fake_exec(*cmd, **_kwargs):
+        prompt = cmd[-1]
+        marker = "<UNTRUSTED_NEWS_DATA>\n"
+        start = prompt.index(marker) + len(marker)
+        end = prompt.index("\n</UNTRUSTED_NEWS_DATA>")
+        payload = json.loads(prompt[start:end])
+        batch_sizes.append(len(payload))
+
+        # Deliberately omit the last item(s) in each batch to verify fallback backfill
+        keep_count = len(payload) - 2 if len(payload) == 25 else len(payload) - 1
+        items = [
+            {
+                "id": row["id"],
+                "title_zh": f"AI整理-{row['title']}",
+                "summary_zh": f"AI摘要-{row['id']}",
+                "hot_score": 90 - row["id"],
+                "tags": ["订阅"],
+            }
+            for row in payload[:keep_count]
+        ]
+        return FakeProc(json.dumps({"items": items}, ensure_ascii=False).encode("utf-8"))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    curated, ai_used = asyncio.run(
+        ai_processor.curate_planet_news(
+            planet_name="我的订阅",
+            planet_description="个人订阅动态",
+            candidates=candidates,
+            use_ai=True,
+            keep_all=True,
+        )
+    )
+
+    assert ai_used is True
+    assert batch_sizes == [25, 5]
+    assert len(curated) == 30
+    assert {item.candidate.url_hash for item in curated} == {c.url_hash for c in candidates}
+
+    ai_items = [item for item in curated if item.ai_processed]
+    fallback_items = [item for item in curated if not item.ai_processed]
+    assert len(ai_items) == 27
+    assert len(fallback_items) == 3
+    assert [item.hot_score for item in curated] == sorted(
+        (item.hot_score for item in curated), reverse=True
+    )

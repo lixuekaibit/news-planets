@@ -92,6 +92,7 @@ _RT_PREFIX_RE = re.compile(r"^(?:\s*rt(?:\s+@[A-Za-z0-9_]+)?\s*:\s*)+", re.IGNOR
 _URL_RE = re.compile(r"https?://\S+")
 _MENTION_RE = re.compile(r"@[A-Za-z0-9_]+")
 _NON_CONTENT_RE = re.compile(r"[^\u4e00-\u9fffA-Za-z0-9]")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _strip_noise_for_subscription(text: str) -> str:
@@ -112,7 +113,8 @@ def is_meaningful_subscription_item(
     if (content_type or "").strip().lower() == "video":
         return True
     cleaned = _strip_noise_for_subscription(title) + _strip_noise_for_subscription(excerpt)
-    return len(cleaned) >= 12
+    cjk_count = len(_CJK_CHAR_RE.findall(cleaned))
+    return cjk_count >= 4 or len(cleaned) >= 12
 
 
 def compute_content_fingerprint(title: str, excerpt: str = "") -> str:

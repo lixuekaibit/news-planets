@@ -10,6 +10,7 @@ import httpx
 
 from app.config import settings
 from app.models import NewsItem, NewsSource, Planet
+from app.services import cookie_alerts
 from app.services.article_summarizer import fetch_subscription_article_markdown
 from app.services.instagram_fetcher import (
     extract_instagram_shortcode,
@@ -403,3 +404,101 @@ def test_instagram_article_markdown_download_and_archive(tmp_path: Path, monkeyp
     assert "![Instagram 配图](assets/2026-12-02_IG_图文测试_901/img_01.jpg)" in md
     assert "[点击阅读原文](https://www.instagram.com/p/IG901/)" in md
     assert Path(saved_path).is_file()
+
+
+def test_instagram_missing_cookie_records_alert(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+    src = _make_source()
+
+    items = asyncio.run(fetch_instagram_user_timeline(src, "subscriptions", "我的订阅"))
+    assert items == []
+
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["platform"] == "instagram"
+    assert alerts[0]["reason"] == "missing_cookie"
+    assert alerts[0]["source_name"] == src.name
+
+
+def test_instagram_redirect_and_missing_data_record_cookie_expired_alert(tmp_path: Path, monkeypatch):
+    _write_instagram_cookie_file(tmp_path, "sess_expired")
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+    src = _make_source()
+
+    async def _run_with_handler(handler):
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
+            return await fetch_instagram_user_timeline(
+                src, "subscriptions", "我的订阅", client=client
+            )
+
+    # Case 1: redirected to homepage
+    def home_redirect(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/natgeo/":
+            return httpx.Response(302, headers={"Location": "https://www.instagram.com/"})
+        return httpx.Response(200, text="<html></html>")
+
+    assert asyncio.run(_run_with_handler(home_redirect)) == []
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["platform"] == "instagram"
+    assert alerts[0]["reason"] == "cookie_expired"
+
+    cookie_alerts.clear_cookie_alert("instagram")
+
+    # Case 2: redirected to login page
+    def login_redirect(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/natgeo/":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://www.instagram.com/accounts/login/?next=%2Fnatgeo%2F"},
+            )
+        return httpx.Response(200, text="<html></html>")
+
+    assert asyncio.run(_run_with_handler(login_redirect)) == []
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["platform"] == "instagram"
+    assert alerts[0]["reason"] == "cookie_expired"
+
+    cookie_alerts.clear_cookie_alert("instagram")
+
+    # Case 3: 200 HTML without timeline connection JSON
+    def missing_json(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>empty</body></html>")
+
+    assert asyncio.run(_run_with_handler(missing_json)) == []
+    alerts = cookie_alerts.list_cookie_alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["platform"] == "instagram"
+    assert alerts[0]["reason"] == "cookie_expired"
+
+
+def test_instagram_timeline_success_clears_cookie_alert(tmp_path: Path, monkeypatch):
+    _write_instagram_cookie_file(tmp_path, "sess_ok")
+    monkeypatch.setattr(settings, "cookies_dir", str(tmp_path))
+
+    cookie_alerts.record_cookie_alert(
+        "instagram",
+        "cookie_expired",
+        "Instagram Cookie 已失效",
+        cookie_path="backend/data/cookies/instagram.txt",
+        source_name="National Geographic",
+    )
+    assert len(cookie_alerts.list_cookie_alerts()) == 1
+
+    html_body = _wrap_ssr_html({"xdt_api__v1__feed__user_timeline_graphql_connection": {"edges": []}})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html_body, headers={"content-type": "text/html"})
+
+    async def _run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
+            return await fetch_instagram_user_timeline(
+                _make_source(), "subscriptions", "我的订阅", client=client
+            )
+
+    items = asyncio.run(_run())
+    assert items == []
+    assert cookie_alerts.list_cookie_alerts() == []

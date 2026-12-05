@@ -44,8 +44,8 @@ class Settings(BaseSettings):
     # Local agy CLI AI processor
     ai_enabled: bool = True
     agy_bin: str = "agy"
-    agy_model: str = ""
-    agy_effort: str = "low"
+    agy_model: str = "gemini-4-hydrogen-medium"
+    agy_effort: str = "medium"
     agy_timeout_seconds: int = 120
     ai_max_items_per_planet: int = 12
 

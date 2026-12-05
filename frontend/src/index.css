@@ -1180,3 +1180,21 @@ p.lede {
   background: rgba(148, 163, 184, 0.25);
   border-radius: 999px;
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (max-width: 639px) {
+  .glass-news-card {
+    background: rgba(8, 18, 38, 0.86);
+    backdrop-filter: blur(10px) saturate(125%);
+    -webkit-backdrop-filter: blur(10px) saturate(125%);
+    contain: layout paint;
+  }
+}

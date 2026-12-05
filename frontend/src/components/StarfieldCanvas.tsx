@@ -72,8 +72,17 @@ function createShootingStar(width: number, height: number): ShootingStar {
   };
 }
 
-export function StarfieldCanvas() {
+interface StarfieldCanvasProps {
+  paused?: boolean;
+}
+
+export function StarfieldCanvas({ paused = false }: StarfieldCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pausedRef = useRef(paused);
+  const loopControlsRef = useRef<{
+    startLoop: () => void;
+    stopLoop: () => void;
+  } | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -198,7 +207,7 @@ export function StarfieldCanvas() {
     };
 
     const tick = (now: number) => {
-      if (document.hidden || reducedMotion) {
+      if (document.hidden || reducedMotion || pausedRef.current) {
         rafId = 0;
         return;
       }
@@ -209,7 +218,7 @@ export function StarfieldCanvas() {
     };
 
     const startLoop = () => {
-      if (rafId) return;
+      if (rafId || pausedRef.current) return;
       lastTime = performance.now();
       if (reducedMotion) {
         drawFrame(lastTime, 0, false);
@@ -226,6 +235,8 @@ export function StarfieldCanvas() {
         rafId = 0;
       }
     };
+
+    loopControlsRef.current = { startLoop, stopLoop };
 
     const onResize = () => {
       resize();
@@ -262,11 +273,21 @@ export function StarfieldCanvas() {
 
     return () => {
       stopLoop();
+      loopControlsRef.current = null;
       window.removeEventListener("resize", onResize);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       motionQuery.removeEventListener("change", onMotionChange);
     };
   }, []);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (paused) {
+      loopControlsRef.current?.stopLoop();
+    } else {
+      loopControlsRef.current?.startLoop();
+    }
+  }, [paused]);
 
   return <canvas ref={canvasRef} className="sky-stars-canvas" aria-hidden="true" />;
 }

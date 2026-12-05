@@ -373,6 +373,7 @@ def gdrive_env(tmp_path):
         db_session_factory=session_factory,
         client=client,
         retry_backoff_base=0.0,
+        disk_cache_max_bytes=0,
     )
     return backend, server, session_factory, client
 

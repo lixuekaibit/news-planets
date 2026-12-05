@@ -41,11 +41,13 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
+    scheduled_hours = settings.parsed_daily_fetch_hours
+    hour_expr = ",".join(str(h) for h in scheduled_hours)
     scheduler = AsyncIOScheduler(timezone=settings.scheduler_timezone)
     scheduler.add_job(
         _scheduled_job,
         CronTrigger(
-            hour=settings.daily_fetch_hour,
+            hour=hour_expr,
             minute=settings.daily_fetch_minute,
             timezone=settings.scheduler_timezone,
         ),
@@ -53,10 +55,10 @@ async def lifespan(app: FastAPI):
         replace_existing=True,
     )
     scheduler.start()
+    hours_display = ", ".join(f"{h:02d}:{settings.daily_fetch_minute:02d}" for h in scheduled_hours)
     logger.info(
-        "Scheduler started: daily fetch at %02d:%02d (%s)",
-        settings.daily_fetch_hour,
-        settings.daily_fetch_minute,
+        "Scheduler started: daily fetch at [%s] (%s)",
+        hours_display,
         settings.scheduler_timezone,
     )
     try:

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -30,6 +30,29 @@ interface PlanetNewsFeedProps {
   onMarkRead?: (itemId: number) => void;
 }
 
+const DETAIL_CACHE_MAX = 100;
+const detailCache = new Map<number, NewsDetail>();
+
+function getCachedDetail(id: number): NewsDetail | undefined {
+  const entry = detailCache.get(id);
+  if (!entry) return undefined;
+  detailCache.delete(id);
+  detailCache.set(id, entry);
+  return entry;
+}
+
+function setCachedDetail(id: number, detail: NewsDetail): void {
+  if (detailCache.has(id)) {
+    detailCache.delete(id);
+  } else if (detailCache.size >= DETAIL_CACHE_MAX) {
+    const oldestKey = detailCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      detailCache.delete(oldestKey);
+    }
+  }
+  detailCache.set(id, detail);
+}
+
 export function PlanetNewsFeed({
   open,
   activePlanet,
@@ -48,14 +71,102 @@ export function PlanetNewsFeed({
   const [detailError, setDetailError] = useState("");
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [localReadIds, setLocalReadIds] = useState<Set<number>>(() => new Set());
+  const detailReqIdRef = useRef(0);
 
   // Reset detail view and source filter whenever planet or date changes or panel closes
   useEffect(() => {
+    detailReqIdRef.current += 1;
     setSelectedItem(null);
     setDetail(null);
     setDetailError("");
+    setLoadingDetail(false);
     setSelectedSource(null);
   }, [activePlanet?.slug, activeDate, open]);
+
+  // Silent prefetching: first 4 items with has_detail_md not yet in cache (concurrency 2)
+  useEffect(() => {
+    if (!open || selectedItem || items.length === 0) return;
+
+    const targets = items
+      .filter((item) => item.has_detail_md && !detailCache.has(item.id))
+      .slice(0, 4);
+
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (!cancelled) {
+        const idx = cursor++;
+        if (idx >= targets.length) return;
+        const item = targets[idx];
+        if (detailCache.has(item.id)) continue;
+        try {
+          const res = await api.getNewsDetail(item.id, false);
+          if (!cancelled) {
+            setCachedDetail(res.id, res);
+          }
+        } catch {
+          // Silent prefetch failure is non-fatal
+        }
+      }
+    };
+
+    const workers = Array.from(
+      { length: Math.min(2, targets.length) },
+      () => worker()
+    );
+    void Promise.all(workers);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, selectedItem, items, activePlanet?.slug, activeDate]);
+
+  // Auto-poll when video is still downloading in the background
+  useEffect(() => {
+    if (
+      !open ||
+      !selectedItem ||
+      !detail ||
+      detail.content_type !== "video" ||
+      detail.video_url ||
+      detail.video_status !== "downloading"
+    ) {
+      return;
+    }
+
+    const itemId = selectedItem.id;
+    let cancelled = false;
+    let pollCount = 0;
+    const maxPolls = 45;
+
+    const timer = window.setInterval(async () => {
+      if (cancelled) return;
+      pollCount += 1;
+      if (pollCount > maxPolls) {
+        window.clearInterval(timer);
+        return;
+      }
+      try {
+        const res = await api.getNewsDetail(itemId, false);
+        if (cancelled) return;
+        setCachedDetail(res.id, res);
+        if (res.video_url || res.video_status !== "downloading") {
+          setDetail(res);
+          window.clearInterval(timer);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 4000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, selectedItem, detail?.content_type, detail?.video_url, detail?.video_status]);
 
   // Reset local read fallback set when planet or date changes
   useEffect(() => {
@@ -103,18 +214,37 @@ export function PlanetNewsFeed({
       return next;
     });
     onMarkRead?.(item.id);
+
+    const reqId = ++detailReqIdRef.current;
     setSelectedItem(item);
-    setLoadingDetail(true);
     setDetailError("");
-    if (regenerate) setDetail(null);
+
+    if (!regenerate) {
+      const cached = getCachedDetail(item.id);
+      if (cached) {
+        setDetail(cached);
+        setLoadingDetail(false);
+        return;
+      }
+    }
+
+    setDetail(null);
+    setLoadingDetail(true);
 
     try {
       const res = await api.getNewsDetail(item.id, regenerate);
-      setDetail(res);
+      setCachedDetail(res.id, res);
+      if (detailReqIdRef.current === reqId) {
+        setDetail(res);
+      }
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "生成详细总结失败");
+      if (detailReqIdRef.current === reqId) {
+        setDetailError(err instanceof Error ? err.message : "生成详细总结失败");
+      }
     } finally {
-      setLoadingDetail(false);
+      if (detailReqIdRef.current === reqId) {
+        setLoadingDetail(false);
+      }
     }
   };
 
@@ -123,19 +253,21 @@ export function PlanetNewsFeed({
   return (
     <section
       aria-label={`${activePlanet.name} 今日热点`}
-      className="pointer-events-none fixed inset-x-0 top-[calc(96*var(--u))] bottom-[88px] z-20 flex items-start justify-center px-4 sm:px-6 pt-2"
+      className="pointer-events-none fixed inset-x-1.5 top-[56px] bottom-[72px] sm:inset-x-0 sm:top-[calc(96*var(--u))] sm:bottom-[88px] z-20 flex items-start justify-center sm:px-6 pt-1 sm:pt-2"
     >
-      <div className="pointer-events-auto glass-news-card w-full max-w-[990px] max-h-[min(70vh,700px)] flex flex-col rounded-3xl overflow-hidden">
+      <div className="pointer-events-auto glass-news-card w-full max-w-[990px] h-full max-h-none sm:h-auto sm:max-h-[min(70vh,700px)] flex flex-col rounded-2xl sm:rounded-3xl overflow-hidden">
         {/* Compact frosted header */}
-        <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 border-b border-white/12">
+        <div className="flex items-start justify-between gap-4 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/12">
           {selectedItem ? (
             <div className="min-w-0 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => {
+                  detailReqIdRef.current += 1;
                   setSelectedItem(null);
                   setDetail(null);
                   setDetailError("");
+                  setLoadingDetail(false);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/18 px-3 py-1.5 text-xs font-medium text-white transition cursor-pointer shrink-0"
               >
@@ -156,7 +288,7 @@ export function PlanetNewsFeed({
               </div>
             </div>
           ) : (
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="font-planet-serif text-xl sm:text-2xl tracking-wider text-white leading-none">
                   {activePlanet.name}
@@ -171,11 +303,11 @@ export function PlanetNewsFeed({
                     : `共 ${items.length} 条热点 · 点击任意新闻展开详细中文总结`}
                 </span>
               </div>
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <div className="mt-2 flex flex-nowrap overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setSelectedSource(null)}
-                  className={`rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
+                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
                     selectedSource === null
                       ? "border-[#79dce8]/60 bg-[#79dce8]/20 text-[#a6eef7]"
                       : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white"
@@ -191,7 +323,7 @@ export function PlanetNewsFeed({
                       key={src}
                       type="button"
                       onClick={() => setSelectedSource((prev) => (prev === src ? null : src))}
-                      className={`rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
+                      className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] transition cursor-pointer ${
                         isSelected
                           ? "border-[#79dce8]/60 bg-[#79dce8]/20 text-[#a6eef7]"
                           : count === 0
@@ -288,18 +420,55 @@ export function PlanetNewsFeed({
           )}
 
         {selectedItem ? (
-          <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5 custom-scrollbar">
-            {loadingDetail ? (
-              <div className="py-14 flex flex-col items-center justify-center text-center">
-                <div className="h-9 w-9 rounded-full border-2 border-[#79dce8]/30 border-t-[#79dce8] animate-spin" />
-                <p className="mt-4 text-sm font-medium text-white">
-                  {selectedItem.content_type === "video"
-                    ? "正在按需下载视频并生成中文总结…"
-                    : "正在抓取原文与图片并生成 Markdown…"}
-                </p>
-                <p className="mt-1.5 text-xs text-slate-400">
-                  生成后将自动按 xDownloder 规则归档保存，下次点击秒开
-                </p>
+          <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-7 py-4 sm:py-5 custom-scrollbar">
+            {loadingDetail && !detail ? (
+              <div>
+                <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-[#79dce8]/25 bg-[#79dce8]/10 px-3.5 py-2.5 text-xs text-[#a6eef7]">
+                  <div className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-[#79dce8]/30 border-t-[#79dce8] animate-spin" />
+                  <span>
+                    {selectedItem.content_type === "video"
+                      ? "正在获取视频总结…"
+                      : "正在生成详细中文总结…"}
+                  </span>
+                </div>
+
+                <h1 className="text-lg sm:text-xl font-semibold text-white leading-snug">
+                  {selectedItem.title_zh}
+                </h1>
+
+                {selectedItem.summary_zh && (
+                  <p className="mt-3 text-xs sm:text-sm text-slate-200/90 leading-relaxed">
+                    {selectedItem.summary_zh}
+                  </p>
+                )}
+
+                {selectedItem.tags.length > 0 && (
+                  <div className="mt-3.5 flex flex-wrap gap-1.5">
+                    {selectedItem.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-md bg-white/8 px-2 py-0.5 text-[11px] text-slate-200/90"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-5 pt-4 border-t border-white/12 flex flex-wrap items-center justify-end gap-3">
+                  <a
+                    href={resolveExternalHref(selectedItem.url, selectedItem.title_zh)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) =>
+                      handleExternalLinkClick(e, selectedItem.url, selectedItem.title_zh)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#071227] shadow-[0_0_20px_rgba(255,255,255,0.3)] hover:brightness-105 transition shrink-0"
+                  >
+                    <span>在新窗口阅读原文</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </a>
+                </div>
               </div>
             ) : detailError ? (
               <div className="py-10 text-center">
@@ -340,6 +509,17 @@ export function PlanetNewsFeed({
                   </div>
                 )}
 
+                {detail.content_type === "video" &&
+                  !detail.video_url &&
+                  detail.video_status === "downloading" && (
+                    <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+                      <div className="h-3.5 w-3.5 shrink-0 rounded-full border-2 border-amber-300/30 border-t-amber-300 animate-spin" />
+                      <span>
+                        视频正在后台缓存中，可先阅读下方文字总结，就绪后自动加载播放器…
+                      </span>
+                    </div>
+                  )}
+
                 <MarkdownView content={detail.detail_md} />
 
                 {/* Bottom archive path & external original link bar */}
@@ -371,7 +551,7 @@ export function PlanetNewsFeed({
             ) : null}
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-2.5 custom-scrollbar">
+          <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 sm:px-5 py-3 sm:py-3.5 space-y-2.5 custom-scrollbar">
             {loading ? (
               [1, 2, 3].map((i) => (
                 <div

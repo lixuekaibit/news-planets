@@ -33,9 +33,13 @@ class Settings(BaseSettings):
     refresh_cooldown_seconds: int = 300
 
     # Scheduler
-    daily_fetch_hour: int = 8
+    daily_fetch_hour: int = 11
+    daily_fetch_hours: str = "11,23"
     daily_fetch_minute: int = 0
     scheduler_timezone: str = "Asia/Shanghai"
+    detail_pregen_concurrency: int = 2
+    video_pregen_concurrency: int = 2
+    video_max_height: int = 720
 
     # Local agy CLI AI processor
     ai_enabled: bool = True
@@ -74,7 +78,26 @@ class Settings(BaseSettings):
     gdrive_token_path: str = str(BASE_DIR / "data" / "gdrive_token.json")
     gdrive_media_cache_mb: int = 64
     gdrive_video_head_cache_bytes: int = 1024 * 1024
+    gdrive_disk_cache_dir: str = str(BASE_DIR / "data" / "media_cache")
+    gdrive_disk_cache_max_mb: int = 5120
     staging_tmp_dir: str = "/tmp/news-planets-staging"
+
+    @property
+    def parsed_daily_fetch_hours(self) -> list[int]:
+        hours: set[int] = set()
+        for part in self.daily_fetch_hours.split(","):
+            token = part.strip()
+            if not token:
+                continue
+            try:
+                hour = int(token)
+            except ValueError:
+                continue
+            if 0 <= hour <= 23:
+                hours.add(hour)
+        if not hours:
+            return [self.daily_fetch_hour]
+        return sorted(hours)
 
     @property
     def auth_required(self) -> bool:

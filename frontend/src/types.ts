@@ -56,6 +56,7 @@ export interface NewsDetail {
   content_type?: "article" | "video";
   video_path?: string | null;
   video_url?: string | null;
+  video_status?: "ready" | "downloading" | "none";
   is_read?: boolean;
   ai_generated: boolean;
   cached: boolean;

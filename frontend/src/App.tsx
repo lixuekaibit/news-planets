@@ -205,6 +205,7 @@ export default function App() {
   const sceneZoomVideoRef = useRef<HTMLVideoElement | null>(null);
   const zoomTimeoutRef = useRef<number | null>(null);
   const warmedImagesRef = useRef<Set<string>>(new Set());
+  const hasWarmedVideosRef = useRef(false);
   const navRowRef = useRef<HTMLDivElement>(null);
   const burgerRef = useRef<HTMLButtonElement>(null);
 
@@ -362,7 +363,9 @@ export default function App() {
   // Idle-warm remaining planet videos and active scene zoom video after first paint
   useEffect(() => {
     if (!auth || (auth.auth_required && !auth.authenticated)) return;
+    if (feedStage !== "idle" || hasWarmedVideosRef.current) return;
     const warmAll = () => {
+      hasWarmedVideosRef.current = true;
       warmSceneZoomVideo();
       for (const key of VIDEO_ORDER) {
         if (key !== "earth") {
@@ -380,14 +383,14 @@ export default function App() {
     }
     const tid = window.setTimeout(warmAll, 2500);
     return () => window.clearTimeout(tid);
-  }, [auth, warmSceneZoomVideo, warmVideo]);
+  }, [auth, feedStage, warmSceneZoomVideo, warmVideo]);
 
-  // Sync active legacy video play/pause when activeVideoKey or activeScene changes
+  // Sync active legacy video play/pause when activeVideoKey, activeScene, or feedStage changes
   useEffect(() => {
     for (const key of VIDEO_ORDER) {
       const el = videoRefs.current[key];
       if (!el) continue;
-      if (!activeScene && key === activeVideoKey) {
+      if (!activeScene && key === activeVideoKey && feedStage !== "open") {
         if (!el.getAttribute("src") && el.dataset.src) {
           el.src = el.dataset.src;
         }
@@ -396,7 +399,7 @@ export default function App() {
         el.pause();
       }
     }
-  }, [activeVideoKey, activeScene, auth]);
+  }, [activeVideoKey, activeScene, auth, feedStage]);
 
   // Sync scene idle video play/pause with feedStage
   useEffect(() => {
@@ -660,7 +663,7 @@ export default function App() {
       >
         <div className="sky-backdrop" aria-hidden="true" />
         <div className="sky-nebula" aria-hidden="true" />
-        {!activeScene && <StarfieldCanvas />}
+        {!activeScene && <StarfieldCanvas paused={feedOpen} />}
         <div className="planet-orb-layer">
           {VIDEO_ORDER.map((key) => {
             const isEarth = key === "earth";

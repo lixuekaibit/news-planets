@@ -198,6 +198,142 @@ class MemoryHotCache:
             self._current_bytes = 0
 
 
+class DiskLRUCache:
+    """Thread-safe disk-backed LRU cache using file mtime and atomic writes."""
+
+    def __init__(self, cache_dir: Path, max_bytes: int) -> None:
+        self.cache_dir = Path(cache_dir).resolve()
+        self.max_bytes = max(0, int(max_bytes))
+        self._lock = threading.Lock()
+
+    def _resolve(self, rel_path: str) -> Path:
+        norm = _require_file_rel_path(rel_path)
+        target = (self.cache_dir / norm).resolve()
+        if target != self.cache_dir and not target.is_relative_to(self.cache_dir):
+            raise ValueError(f"Path escapes disk cache root: {rel_path}")
+        return target
+
+    def _evict_if_needed_locked(self, protected: Path | None = None) -> None:
+        if self.max_bytes <= 0 or not self.cache_dir.exists():
+            return
+        entries: list[tuple[int, int, Path]] = []
+        total_bytes = 0
+        for p in self.cache_dir.rglob("*"):
+            if p.name.startswith(".tmp_") or not p.is_file():
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            total_bytes += st.st_size
+            entries.append((st.st_mtime_ns, st.st_size, p))
+
+        if total_bytes <= self.max_bytes:
+            return
+
+        entries.sort(key=lambda item: (item[0], str(item[2])))
+        for _, size, path in entries:
+            if total_bytes <= self.max_bytes:
+                break
+            if protected is not None and path == protected:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+                total_bytes -= size
+            except OSError:
+                continue
+
+    def get_path(self, rel_path: str) -> Path | None:
+        if self.max_bytes <= 0:
+            return None
+        with self._lock:
+            target = self._resolve(rel_path)
+            if not target.is_file():
+                return None
+            try:
+                os.utime(target, None)
+            except OSError:
+                pass
+            return target
+
+    def put_bytes(self, rel_path: str, data: bytes) -> Path | None:
+        size = len(data)
+        if self.max_bytes <= 0 or size > self.max_bytes:
+            return None
+        with self._lock:
+            target = self._resolve(rel_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", dir=str(target.parent))
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                os.replace(tmp_name, target)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            self._evict_if_needed_locked(protected=target)
+            return target
+
+    def put_file(self, rel_path: str, src_path: Path) -> Path | None:
+        src = Path(src_path)
+        if self.max_bytes <= 0 or not src.is_file():
+            return None
+        try:
+            size = src.stat().st_size
+        except OSError:
+            return None
+        if size > self.max_bytes:
+            return None
+        with self._lock:
+            target = self._resolve(rel_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", dir=str(target.parent))
+            try:
+                with os.fdopen(fd, "wb") as dst, src.open("rb") as source_f:
+                    while True:
+                        chunk = source_f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                    dst.flush()
+                os.replace(tmp_name, target)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            self._evict_if_needed_locked(protected=target)
+            return target
+
+    def delete(self, rel_path: str) -> None:
+        with self._lock:
+            target = self._resolve(rel_path)
+            if target.is_file():
+                target.unlink(missing_ok=True)
+
+    def invalidate_prefix(self, prefix: str) -> None:
+        norm = normalize_rel_path(prefix)
+        if norm is None:
+            return
+        with self._lock:
+            if not self.cache_dir.exists():
+                return
+            for p in list(self.cache_dir.rglob("*")):
+                if not p.is_file():
+                    continue
+                try:
+                    rel = p.relative_to(self.cache_dir).as_posix()
+                except ValueError:
+                    continue
+                if norm == "" or rel == norm or rel.startswith(f"{norm}/") or rel.startswith(norm):
+                    p.unlink(missing_ok=True)
+
+
 class StorageBackend(ABC):
     """Abstract storage backend for archived markdown, images, and videos."""
 
@@ -445,6 +581,8 @@ class GoogleDriveStorageBackend(StorageBackend):
         token_path: str | None = None,
         media_cache_mb: int | None = None,
         video_head_cache_bytes: int | None = None,
+        disk_cache_dir: str | Path | None = None,
+        disk_cache_max_bytes: int | None = None,
         db_session_factory: Callable[[], Session] | None = None,
         client: httpx.AsyncClient | None = None,
         resumable_chunk_size: int = RESUMABLE_CHUNK_SIZE,
@@ -465,6 +603,21 @@ class GoogleDriveStorageBackend(StorageBackend):
             else video_head_cache_bytes
         )
         self._cache = MemoryHotCache(max_bytes=cache_mb * 1024 * 1024)
+        resolved_disk_dir = (
+            Path(disk_cache_dir)
+            if disk_cache_dir is not None
+            else Path(settings.gdrive_disk_cache_dir)
+        )
+        resolved_disk_max_bytes = (
+            settings.gdrive_disk_cache_max_mb * 1024 * 1024
+            if disk_cache_max_bytes is None
+            else max(0, int(disk_cache_max_bytes))
+        )
+        self._disk_cache: DiskLRUCache | None = (
+            DiskLRUCache(resolved_disk_dir, resolved_disk_max_bytes)
+            if resolved_disk_max_bytes > 0
+            else None
+        )
         self._db_session_factory = db_session_factory or SessionLocal
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
@@ -669,6 +822,8 @@ class GoogleDriveStorageBackend(StorageBackend):
         self._path_cache.pop(rel_path, None)
         self._cache.delete(f"blob:{rel_path}")
         self._cache.invalidate_prefix(f"head:{rel_path}:")
+        if self._disk_cache is not None:
+            await asyncio.to_thread(self._disk_cache.delete, rel_path)
         await asyncio.to_thread(self._db_delete_entry, rel_path)
 
     async def _ensure_root_folder_id(self) -> str:
@@ -848,6 +1003,17 @@ class GoogleDriveStorageBackend(StorageBackend):
         if cached is not None:
             return cached
 
+        if self._disk_cache is not None:
+            disk_path = await asyncio.to_thread(self._disk_cache.get_path, norm)
+            if disk_path is not None:
+                try:
+                    data = await asyncio.to_thread(disk_path.read_bytes)
+                    if len(data) < IMAGE_CACHE_MAX_BYTES:
+                        self._cache.put(blob_key, data)
+                    return data
+                except FileNotFoundError:
+                    pass
+
         entry = await self._lookup_entry(norm)
         if entry is None:
             return None
@@ -873,6 +1039,10 @@ class GoogleDriveStorageBackend(StorageBackend):
         data = resp.content
         if len(data) < IMAGE_CACHE_MAX_BYTES:
             self._cache.put(blob_key, data)
+        if self._disk_cache is not None and (
+            entry.mime_type.startswith("image/") or len(data) < IMAGE_CACHE_MAX_BYTES
+        ):
+            await asyncio.to_thread(self._disk_cache.put_bytes, norm, data)
         return data
 
     async def write_text(self, rel_path: str, content: str) -> StoredFileMeta:
@@ -885,13 +1055,16 @@ class GoogleDriveStorageBackend(StorageBackend):
     ) -> StoredFileMeta:
         norm = _require_file_rel_path(rel_path)
         resolved_mime = _guess_mime_type(norm, mime_type)
-        return await self._upload_payload(
+        meta = await self._upload_payload(
             rel_path=norm,
             mime_type=resolved_mime,
             total_size=len(data),
             data=data,
             local_path=None,
         )
+        if self._disk_cache is not None:
+            await asyncio.to_thread(self._disk_cache.put_bytes, norm, data)
+        return meta
 
     async def upload_file(
         self,
@@ -918,6 +1091,8 @@ class GoogleDriveStorageBackend(StorageBackend):
             raise RuntimeError(
                 f"Remote size mismatch for {norm}: expected {local_size}, got {meta.size}"
             )
+        if self._disk_cache is not None:
+            await asyncio.to_thread(self._disk_cache.put_file, norm, src)
         if delete_source:
             await asyncio.to_thread(src.unlink)
         return meta
@@ -1227,6 +1402,24 @@ class GoogleDriveStorageBackend(StorageBackend):
                 yield sliced[pos : pos + chunk_size]
             return
 
+        if self._disk_cache is not None:
+            disk_path = await asyncio.to_thread(self._disk_cache.get_path, norm)
+            if disk_path is not None:
+                try:
+                    with disk_path.open("rb") as f:
+                        f.seek(start)
+                        remaining = end - start + 1
+                        while remaining > 0:
+                            to_read = min(chunk_size, remaining)
+                            chunk = await asyncio.to_thread(f.read, to_read)
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                            yield chunk
+                    return
+                except FileNotFoundError:
+                    pass
+
         range_len = end - start + 1
         is_head_cacheable = start == 0 and end < self._video_head_cache_bytes
         head_key = f"head:{norm}:{start}:{end}"
@@ -1278,7 +1471,16 @@ class GoogleDriveStorageBackend(StorageBackend):
                             buffer.extend(chunk)
                         yield chunk
                 if buffer is not None:
-                    self._cache.put(head_key, bytes(buffer))
+                    raw_bytes = bytes(buffer)
+                    self._cache.put(head_key, raw_bytes)
+                    if (
+                        self._disk_cache is not None
+                        and entry.mime_type.startswith("image/")
+                        and start == 0
+                        and end == entry.size - 1
+                        and range_len < IMAGE_CACHE_MAX_BYTES
+                    ):
+                        await asyncio.to_thread(self._disk_cache.put_bytes, norm, raw_bytes)
                 return
 
     async def sync_index(self) -> int:

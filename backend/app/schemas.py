@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -62,6 +64,7 @@ class NewsDetailOut(BaseModel):
     content_type: str = "article"
     video_path: str | None = None
     video_url: str | None = None
+    video_status: Literal["ready", "downloading", "none"] = "none"
     ai_generated: bool = False
     cached: bool = False
     is_read: bool = False

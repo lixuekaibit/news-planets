@@ -7,13 +7,14 @@ import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.database import SessionLocal
 from app.models import FetchRun, NewsItem, Planet
 from app.services.ai_processor import curate_planet_news
+from app.services.article_summarizer import schedule_pregen_for_items
 from app.services.fetcher import RawNewsCandidate, create_http_client, fetch_source
 from app.services.source_loader import sync_sources_from_yaml
 from app.services.subscription_fetcher import (
@@ -259,6 +260,36 @@ async def run_daily_fetch(
             db.commit()
             db.refresh(run)
             _last_run_monotonic_by_scope[_cooldown_scope(target_slug)] = time.monotonic()
+
+            pending_stmt = (
+                select(NewsItem.id)
+                .join(Planet, NewsItem.planet_id == Planet.id)
+                .where(
+                    NewsItem.digest_date == digest_date,
+                    or_(
+                        NewsItem.detail_md.is_(None),
+                        NewsItem.detail_md == "",
+                        NewsItem.md_path.is_(None),
+                        NewsItem.md_path == "",
+                        and_(
+                            NewsItem.content_type == "video",
+                            or_(NewsItem.video_path.is_(None), NewsItem.video_path == ""),
+                        ),
+                    ),
+                )
+                .order_by(NewsItem.hot_score.desc(), NewsItem.id.desc())
+            )
+            if target_slug:
+                pending_stmt = pending_stmt.where(Planet.slug == target_slug)
+            pending_ids = list(db.execute(pending_stmt).scalars().all())
+            if pending_ids:
+                scheduled_count = schedule_pregen_for_items(pending_ids)
+                logger.info(
+                    "Scheduled background pregen for %d/%d pending items on %s",
+                    scheduled_count,
+                    len(pending_ids),
+                    digest_date,
+                )
 
             msg = f"抓取完成：采集 {total_raw} 条，新增入库 {total_saved} 条。"
             return "ok", msg, run

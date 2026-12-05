@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -32,6 +33,7 @@ from app.services.article_summarizer import (
     find_existing_video_path,
     generate_detailed_markdown,
     is_anti_bot_verification_page,
+    is_video_downloading,
     rewrite_markdown_media_urls,
     schedule_video_download,
 )
@@ -230,6 +232,18 @@ def search_news(
     return [_serialize_news_item(item, planet) for item, planet in rows]
 
 
+def _compute_video_status(
+    item: NewsItem, video_url: str | None
+) -> Literal["ready", "downloading", "none"]:
+    if (item.content_type or "article") != "video":
+        return "none"
+    if video_url:
+        return "ready"
+    if is_video_downloading(item.id):
+        return "downloading"
+    return "none"
+
+
 @router.get("/news/{item_id}/detail", response_model=NewsDetailOut, dependencies=[ViewerDep])
 async def get_news_detail(
     item_id: int,
@@ -299,6 +313,7 @@ async def get_news_detail(
             content_type=item.content_type or "article",
             video_path=cached_video_path,
             video_url=cached_video_url,
+            video_status=_compute_video_status(item, cached_video_url),
             ai_generated=True,
             cached=True,
             is_read=bool(item.is_read),
@@ -330,6 +345,7 @@ async def get_news_detail(
         content_type=item.content_type or "article",
         video_path=video_path,
         video_url=video_url,
+        video_status=_compute_video_status(item, video_url),
         ai_generated=ai_generated,
         cached=False,
         is_read=bool(item.is_read),
@@ -483,11 +499,14 @@ def get_status(db: Session = Depends(get_db)) -> dict:
         else None
     )
 
+    hours_str = "、".join(
+        f"{h:02d}:{settings.daily_fetch_minute:02d}" for h in settings.parsed_daily_fetch_hours
+    )
     return {
         "is_running": is_pipeline_running(),
         "cooldown_remaining_seconds": cooldown_remaining_seconds(),
         "ai_enabled": settings.ai_enabled,
-        "schedule": f"{settings.daily_fetch_hour:02d}:{settings.daily_fetch_minute:02d} ({settings.scheduler_timezone})",
+        "schedule": f"每日 {hours_str} ({settings.scheduler_timezone})",
         "latest_run": run_out,
         "cookie_alerts": list_cookie_alerts(),
     }

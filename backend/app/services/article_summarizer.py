@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import uuid
+import weakref
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
 
@@ -36,6 +37,33 @@ logger = logging.getLogger(__name__)
 _item_locks: dict[int, asyncio.Lock] = {}
 # Per-item background video download tasks to avoid blocking /detail or duplicate writes
 _video_download_tasks: dict[int, asyncio.Task[None]] = {}
+# Per-item background detail+video pre-generation tasks
+_pregen_tasks: dict[int, asyncio.Task[None]] = {}
+# Per-event-loop semaphores for bounded background concurrency
+_video_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+_pregen_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_video_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _video_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, settings.video_pregen_concurrency))
+        _video_semaphores[loop] = sem
+    return sem
+
+
+def _get_pregen_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _pregen_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, settings.detail_pregen_concurrency))
+        _pregen_semaphores[loop] = sem
+    return sem
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg"}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".m4v"}
@@ -964,6 +992,12 @@ async def _download_video_file(
     cookie_args = build_ytdlp_cookie_args(url, source_name)
     output_template = str(staging_dir / f"{stem}.%(ext)s")
     concurrent_fragments = str(max(1, settings.video_download_concurrent_fragments))
+    max_h = max(144, int(settings.video_max_height))
+    format_selector = (
+        f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
+        f"best[height<={max_h}][ext=mp4]/"
+        f"best[height<={max_h}]/best"
+    )
     dl_cmd = [
         ytdlp_exe,
         "--no-progress",
@@ -971,7 +1005,7 @@ async def _download_video_file(
         "-N",
         concurrent_fragments,
         "-f",
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        format_selector,
         "--merge-output-format",
         "mp4",
         *cookie_args,
@@ -1031,9 +1065,19 @@ async def _download_video_file(
         shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+def is_video_downloading(item_id: int) -> bool:
+    """Return True if item_id currently has an unfinished background video download task."""
+    task = _video_download_tasks.get(item_id)
+    return task is not None and not task.done()
+
+
 def schedule_video_download(item: NewsItem) -> bool:
     """Start a deduplicated background yt-dlp download for a video item."""
     if not shutil.which(settings.ytdlp_bin) or not is_safe_http_url(item.url):
+        return False
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
         return False
     existing_task = _video_download_tasks.get(item.id)
     if existing_task is not None and not existing_task.done():
@@ -1046,20 +1090,90 @@ def schedule_video_download(item: NewsItem) -> bool:
 
     async def _runner() -> None:
         try:
-            existing = await _find_existing_video_rel_path(source_dir_name, stem)
-            if existing:
-                await asyncio.to_thread(_persist_video_path, item_id, existing)
-                return
-            logger.info("Background video download started for item %s (%s)", item_id, url)
-            downloaded = await _download_video_file(item_id, url, source_name, source_dir_name, stem)
-            if downloaded:
-                await asyncio.to_thread(_persist_video_path, item_id, downloaded)
-                logger.info("Background video download completed for item %s: %s", item_id, downloaded)
+            async with _get_video_semaphore():
+                existing = await _find_existing_video_rel_path(source_dir_name, stem)
+                if existing:
+                    await asyncio.to_thread(_persist_video_path, item_id, existing)
+                    return
+                logger.info("Background video download started for item %s (%s)", item_id, url)
+                downloaded = await _download_video_file(
+                    item_id, url, source_name, source_dir_name, stem
+                )
+                if downloaded:
+                    await asyncio.to_thread(_persist_video_path, item_id, downloaded)
+                    logger.info(
+                        "Background video download completed for item %s: %s", item_id, downloaded
+                    )
         finally:
             _video_download_tasks.pop(item_id, None)
 
     _video_download_tasks[item_id] = asyncio.create_task(_runner())
     return True
+
+
+def schedule_pregen_for_items(item_ids: list[int]) -> int:
+    """Schedule bounded background detail+video pre-generation for NewsItem IDs.
+
+    Returns the number of newly queued items, or 0 if no event loop is running.
+    """
+    if not item_ids:
+        return 0
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return 0
+
+    from app.database import SessionLocal
+
+    async def _pregen_one(item_id: int) -> None:
+        try:
+            async with _get_pregen_semaphore():
+                db = SessionLocal()
+                try:
+                    item = db.get(NewsItem, item_id)
+                    if item is None:
+                        return
+                    planet = db.get(Planet, item.planet_id)
+                    if planet is None:
+                        return
+
+                    has_valid_detail = bool(
+                        item.detail_md
+                        and item.md_path
+                        and not is_anti_bot_verification_page(item.detail_md or "")
+                    )
+                    if not has_valid_detail:
+                        detail_md, md_path, _, video_path = await generate_detailed_markdown(
+                            item, planet
+                        )
+                        if md_path:
+                            item.detail_md = detail_md
+                            item.md_path = md_path
+                            if video_path:
+                                item.video_path = video_path
+                            db.commit()
+                    elif (item.content_type or "article") == "video" and not item.video_path:
+                        schedule_video_download(item)
+                except Exception:
+                    logger.exception("Background pregen failed for item %s", item_id)
+                finally:
+                    db.close()
+        finally:
+            _pregen_tasks.pop(item_id, None)
+
+    scheduled = 0
+    seen_in_call: set[int] = set()
+    for raw_id in item_ids:
+        item_id = int(raw_id)
+        if item_id in seen_in_call:
+            continue
+        seen_in_call.add(item_id)
+        existing = _pregen_tasks.get(item_id)
+        if existing is not None and not existing.done():
+            continue
+        _pregen_tasks[item_id] = asyncio.create_task(_pregen_one(item_id))
+        scheduled += 1
+    return scheduled
 
 
 async def _extract_video_subtitles(item: NewsItem) -> str:

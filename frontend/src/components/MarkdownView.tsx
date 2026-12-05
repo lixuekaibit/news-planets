@@ -306,6 +306,7 @@ function renderInline(
           src={src}
           alt={alt}
           loading="lazy"
+          decoding="async"
           title="点击放大查看"
           onClick={() => onImageClick(src, alt)}
           className="my-2 max-h-[480px] rounded-xl border border-white/12 object-contain cursor-zoom-in hover:brightness-105 transition"
@@ -419,6 +420,7 @@ export function MarkdownView({ content }: MarkdownViewProps) {
             src={src}
             alt={alt}
             loading="lazy"
+            decoding="async"
             title="点击放大查看"
             onClick={() => openPreview(src, alt)}
             className="mx-auto max-h-[480px] w-auto rounded-xl object-contain cursor-zoom-in hover:brightness-105 transition"

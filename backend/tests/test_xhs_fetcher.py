@@ -13,6 +13,7 @@ from app.models import NewsItem, NewsSource, Planet
 from app.services.article_summarizer import fetch_subscription_article_markdown
 from app.services.cookie_alerts import clear_cookie_alert, list_cookie_alerts
 from app.services.fetcher import compute_url_hash
+from app.services.storage import reset_storage_for_tests
 from app.services.subscription_fetcher import fetch_subscription_auto
 from app.services.xhs_fetcher import (
     _parse_xhs_note_timestamp,
@@ -297,40 +298,43 @@ def test_subscription_auto_routes_xhs_url(monkeypatch):
 def test_fetch_subscription_article_markdown_xhs_archive(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(settings, "md_archive_dir", str(tmp_path))
     monkeypatch.setattr(settings, "cookies_dir", str(tmp_path / "cookies"))
+    reset_storage_for_tests()
+    try:
+        note_url = "https://www.xiaohongshu.com/explore/674d1234000000001a02b3c4?xsec_token=tok123"
 
-    note_url = "https://www.xiaohongshu.com/explore/674d1234000000001a02b3c4?xsec_token=tok123"
+        async def fake_detail(url: str, source_name: str = ""):
+            return (
+                "小红书完整正文内容",
+                ["https://sns-img.xhscdn.com/p1.jpg"],
+                "",
+            )
 
-    async def fake_detail(url: str, source_name: str = ""):
-        return (
-            "小红书完整正文内容",
-            ["https://sns-img.xhscdn.com/p1.jpg"],
-            "",
+        async def fake_download_images(client, image_urls, referer_url, assets_dir, rel_prefix):
+            return {"https://sns-img.xhscdn.com/p1.jpg": f"{rel_prefix}/01.jpg"}
+
+        monkeypatch.setattr("app.services.article_summarizer.fetch_xhs_note_detail", fake_detail)
+        monkeypatch.setattr("app.services.article_summarizer._download_article_images", fake_download_images)
+
+        planet = Planet(id=6, slug="subscriptions", name="我的订阅", description="", sort_order=6)
+        item = NewsItem(
+            id=99,
+            planet_id=6,
+            source_name="小红书测试博主",
+            original_title="测试图文",
+            url=note_url,
+            url_hash=compute_url_hash("https://www.xiaohongshu.com/explore/674d1234000000001a02b3c4"),
+            digest_date="2026-12-03",
+            title_zh="测试图文",
+            summary_zh="摘要",
+            raw_excerpt="摘录",
+            content_type="article",
         )
 
-    async def fake_download_images(client, image_urls, referer_url, assets_dir, rel_prefix):
-        return {"https://sns-img.xhscdn.com/p1.jpg": f"{rel_prefix}/01.jpg"}
-
-    monkeypatch.setattr("app.services.article_summarizer.fetch_xhs_note_detail", fake_detail)
-    monkeypatch.setattr("app.services.article_summarizer._download_article_images", fake_download_images)
-
-    planet = Planet(id=6, slug="subscriptions", name="我的订阅", description="", sort_order=6)
-    item = NewsItem(
-        id=99,
-        planet_id=6,
-        source_name="小红书测试博主",
-        original_title="测试图文",
-        url=note_url,
-        url_hash=compute_url_hash("https://www.xiaohongshu.com/explore/674d1234000000001a02b3c4"),
-        digest_date="2026-12-03",
-        title_zh="测试图文",
-        summary_zh="摘要",
-        raw_excerpt="摘录",
-        content_type="article",
-    )
-
-    md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
-    assert "小红书完整正文内容" in md
-    assert "![小红书配图](assets/2026-12-03_测试图文_99/01.jpg)" in md
-    assert f"[点击阅读原文]({note_url})" in md
-    assert Path(saved_path).is_file()
-    assert Path(saved_path).parent.name == "xhs"
+        md, saved_path = asyncio.run(fetch_subscription_article_markdown(item, planet))
+        assert "小红书完整正文内容" in md
+        assert "![小红书配图](assets/2026-12-03_测试图文_99/01.jpg)" in md
+        assert f"[点击阅读原文]({note_url})" in md
+        assert (tmp_path / saved_path).is_file()
+        assert Path(saved_path).parent.name == "xhs"
+    finally:
+        reset_storage_for_tests()

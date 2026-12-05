@@ -16,6 +16,7 @@ from app.routers import api, auth
 from app.security import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.services.pipeline import run_daily_fetch
 from app.services.source_loader import sync_sources_from_yaml
+from app.services.storage import get_storage
 
 logging.basicConfig(
     level=logging.INFO,
@@ -62,6 +63,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         scheduler.shutdown(wait=False)
+        await get_storage().close()
 
 
 app = FastAPI(

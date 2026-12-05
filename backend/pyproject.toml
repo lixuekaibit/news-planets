@@ -17,6 +17,8 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "python-dotenv>=1.0.1",
     "playwright>=1.50.0",
+    "google-auth>=2.35.0",
+    "google-auth-oauthlib>=1.2.1",
 ]
 
 [project.optional-dependencies]

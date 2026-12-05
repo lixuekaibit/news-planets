@@ -118,3 +118,18 @@ class FetchRun(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class GDriveFileIndex(Base):
+    __tablename__ = "gdrive_file_index"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    rel_path: Mapped[str] = mapped_column(String(1024), unique=True, index=True, nullable=False)
+    file_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    parent_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    is_folder: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    md5: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    mtime: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

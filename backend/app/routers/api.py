@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 import httpx
 from sqlalchemy import desc, distinct, func, or_, select
 from sqlalchemy.orm import Session, selectinload
@@ -49,6 +49,7 @@ from app.services.pipeline import (
     is_pipeline_running,
     run_daily_fetch,
 )
+from app.services.storage import get_storage, normalize_rel_path
 
 router = APIRouter(prefix="/api", tags=["api"])
 
@@ -86,7 +87,7 @@ def _serialize_news_item(item: NewsItem, planet: Planet) -> NewsItemOut:
         ai_processed=item.ai_processed,
         has_detail_md=bool(item.detail_md),
         content_type=item.content_type or "article",
-        has_video=bool(item.video_path and Path(item.video_path).is_file()),
+        has_video=bool(item.video_path),
         is_read=bool(item.is_read),
         published_at=item.published_at,
     )
@@ -255,23 +256,24 @@ async def get_news_detail(
     except json.JSONDecodeError:
         tags = []
 
-    from pathlib import Path
-
+    storage = get_storage()
     has_cached = bool(
         item.detail_md
         and item.md_path
-        and Path(item.md_path).is_file()
         and not is_anti_bot_verification_page(item.detail_md or "")
     )
     if has_cached and not regenerate:
         cached_video_path = item.video_path
-        cached_video_url = (
-            build_media_url(cached_video_path)
-            if cached_video_path and Path(cached_video_path).is_file()
-            else None
-        )
+        cached_video_url: str | None = None
+        if cached_video_path:
+            try:
+                rel_video = normalize_rel_path(cached_video_path)
+            except ValueError:
+                rel_video = None
+            if rel_video and await storage.exists(rel_video):
+                cached_video_url = build_media_url(rel_video)
         if (item.content_type or "article") == "video" and not cached_video_url:
-            existing_video = find_existing_video_path(item)
+            existing_video = await find_existing_video_path(item)
             if existing_video:
                 item.video_path = existing_video
                 db.commit()
@@ -310,11 +312,7 @@ async def get_news_detail(
         db.commit()
         db.refresh(item)
 
-    video_url = (
-        build_media_url(video_path)
-        if video_path and Path(video_path).is_file()
-        else None
-    )
+    video_url = build_media_url(video_path) if video_path else None
     return NewsDetailOut(
         id=item.id,
         planet_slug=planet.slug,
@@ -352,47 +350,49 @@ ALLOWED_MEDIA_EXTENSIONS = {
 }
 
 
-def _iter_file_range(file_path: Path, start: int, end: int, chunk_size: int = 256 * 1024):
-    with file_path.open("rb") as f:
-        f.seek(start)
-        remaining = end - start + 1
-        while remaining > 0:
-            chunk = f.read(min(chunk_size, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
-
-
 @router.api_route("/media/file", methods=["GET", "HEAD"], dependencies=[ViewerDep])
-def get_media_file(
+async def get_media_file(
     request: Request,
     path: str = Query(..., min_length=1),
 ):
-    if "\x00" in path or Path(path).is_absolute():
+    try:
+        rel_path = normalize_rel_path(path)
+    except ValueError as exc:
+        msg = str(exc)
+        if "Absolute path" in msg or "traversal" in msg.lower():
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied") from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media path") from exc
+
+    if not rel_path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media path")
 
-    archive_root = Path(settings.md_archive_dir).resolve()
-    target = (archive_root / path).resolve()
-    try:
-        target.relative_to(archive_root)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-
-    if target.suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
+    if Path(rel_path).suffix.lower() not in ALLOWED_MEDIA_EXTENSIONS:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unsupported media type")
 
-    if not target.is_file():
+    storage = get_storage()
+    meta = await storage.stat(rel_path)
+    if meta is None or meta.mime_type == "inode/directory":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media file not found")
 
-    media_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-    stat_result = target.stat()
-    file_size = stat_result.st_size
-    common_headers = {
+    media_type = meta.mime_type or mimetypes.guess_type(rel_path)[0] or "application/octet-stream"
+    file_size = meta.size
+    is_image = media_type.startswith("image/")
+    cache_control = (
+        "private, max-age=604800, immutable" if is_image else "private, max-age=86400"
+    )
+    common_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=86400",
-        "ETag": f'"{stat_result.st_mtime_ns:x}-{file_size:x}"',
+        "Cache-Control": cache_control,
     }
+    if meta.etag:
+        common_headers["ETag"] = meta.etag
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and meta.etag and if_none_match.strip() == meta.etag:
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers=common_headers,
+        )
 
     if request.method == "HEAD":
         return Response(
@@ -427,7 +427,7 @@ def get_media_file(
             )
 
         if media_type.startswith("video/"):
-            max_chunk = max(1, settings.video_range_chunk_bytes)
+            max_chunk = max(1, min(settings.video_range_chunk_bytes, 2 * 1024 * 1024))
             if not end_str or (end - start + 1) > max_chunk:
                 end = min(end, start + max_chunk - 1)
 
@@ -438,16 +438,25 @@ def get_media_file(
             "Content-Length": str(content_length),
         }
         return StreamingResponse(
-            _iter_file_range(target, start, end),
+            storage.iter_range(rel_path, start, end),
             status_code=status.HTTP_206_PARTIAL_CONTENT,
             headers=headers,
             media_type=media_type,
         )
 
-    return FileResponse(
-        target,
+    if file_size == 0:
+        return Response(
+            content=b"",
+            status_code=status.HTTP_200_OK,
+            headers={**common_headers, "Content-Length": "0"},
+            media_type=media_type,
+        )
+
+    return StreamingResponse(
+        storage.iter_range(rel_path, 0, file_size - 1),
+        status_code=status.HTTP_200_OK,
+        headers={**common_headers, "Content-Length": str(file_size)},
         media_type=media_type,
-        headers=common_headers,
     )
 
 
@@ -538,7 +547,7 @@ def get_data_board_config() -> DataConfigOut:
 
 
 @router.get("/data/content", response_model=DataContentOut, dependencies=[ViewerDep])
-def get_data_board_content(
+async def get_data_board_content(
     source: str = Query(..., min_length=1, max_length=64),
     category: str = Query(..., min_length=1, max_length=64),
     region: str | None = Query(default=None, max_length=64),
@@ -546,7 +555,7 @@ def get_data_board_content(
 ) -> DataContentOut:
     target_date = date or current_digest_date()
     try:
-        return read_data_content(source, category, target_date, region_id=region)
+        return await read_data_content(source, category, target_date, region_id=region)
     except DataTabNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:

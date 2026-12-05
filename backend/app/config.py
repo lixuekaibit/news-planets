@@ -66,6 +66,16 @@ class Settings(BaseSettings):
     frontend_dist_path: str = str(PROJECT_ROOT / "frontend" / "dist")
     md_archive_dir: str = "/Users/lixuekaibit/workspace/res"
 
+    # Storage backend ('local' or 'gdrive')
+    storage_backend: str = "local"
+    gdrive_root_folder_id: str = ""
+    gdrive_root_folder_name: str = "res"
+    gdrive_credentials_path: str = str(BASE_DIR / "data" / "gdrive_client_secret.json")
+    gdrive_token_path: str = str(BASE_DIR / "data" / "gdrive_token.json")
+    gdrive_media_cache_mb: int = 64
+    gdrive_video_head_cache_bytes: int = 1024 * 1024
+    staging_tmp_dir: str = "/tmp/news-planets-staging"
+
     @property
     def auth_required(self) -> bool:
         return bool(self.app_access_token.strip()) or self.trust_cloudflare_access

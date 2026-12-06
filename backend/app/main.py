@@ -41,30 +41,35 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
 
-    scheduled_hours = settings.parsed_daily_fetch_hours
-    hour_expr = ",".join(str(h) for h in scheduled_hours)
-    scheduler = AsyncIOScheduler(timezone=settings.scheduler_timezone)
-    scheduler.add_job(
-        _scheduled_job,
-        CronTrigger(
-            hour=hour_expr,
-            minute=settings.daily_fetch_minute,
-            timezone=settings.scheduler_timezone,
-        ),
-        id="daily_news_fetch",
-        replace_existing=True,
-    )
-    scheduler.start()
-    hours_display = ", ".join(f"{h:02d}:{settings.daily_fetch_minute:02d}" for h in scheduled_hours)
-    logger.info(
-        "Scheduler started: daily fetch at [%s] (%s)",
-        hours_display,
-        settings.scheduler_timezone,
-    )
+    scheduler: AsyncIOScheduler | None = None
+    if settings.scheduler_enabled:
+        scheduled_hours = settings.parsed_daily_fetch_hours
+        hour_expr = ",".join(str(h) for h in scheduled_hours)
+        scheduler = AsyncIOScheduler(timezone=settings.scheduler_timezone)
+        scheduler.add_job(
+            _scheduled_job,
+            CronTrigger(
+                hour=hour_expr,
+                minute=settings.daily_fetch_minute,
+                timezone=settings.scheduler_timezone,
+            ),
+            id="daily_news_fetch",
+            replace_existing=True,
+        )
+        scheduler.start()
+        hours_display = ", ".join(f"{h:02d}:{settings.daily_fetch_minute:02d}" for h in scheduled_hours)
+        logger.info(
+            "Scheduler started: daily fetch at [%s] (%s)",
+            hours_display,
+            settings.scheduler_timezone,
+        )
+    else:
+        logger.info("Scheduler disabled (SCHEDULER_ENABLED=false); skipping daily fetch job.")
     try:
         yield
     finally:
-        scheduler.shutdown(wait=False)
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
         await get_storage().close()
 
 

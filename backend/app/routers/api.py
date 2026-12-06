@@ -502,11 +502,17 @@ def get_status(db: Session = Depends(get_db)) -> dict:
     hours_str = "、".join(
         f"{h:02d}:{settings.daily_fetch_minute:02d}" for h in settings.parsed_daily_fetch_hours
     )
+    schedule_display = (
+        f"每日 {hours_str} ({settings.scheduler_timezone})"
+        if settings.scheduler_enabled
+        else "已暂停"
+    )
     return {
         "is_running": is_pipeline_running(),
         "cooldown_remaining_seconds": cooldown_remaining_seconds(),
         "ai_enabled": settings.ai_enabled,
-        "schedule": f"每日 {hours_str} ({settings.scheduler_timezone})",
+        "scheduler_enabled": settings.scheduler_enabled,
+        "schedule": schedule_display,
         "latest_run": run_out,
         "cookie_alerts": list_cookie_alerts(),
     }

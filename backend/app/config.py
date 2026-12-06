@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     refresh_cooldown_seconds: int = 300
 
     # Scheduler
+    scheduler_enabled: bool = False
     daily_fetch_hour: int = 11
     daily_fetch_hours: str = "11,20"
     daily_fetch_minute: int = 0

@@ -46,6 +46,7 @@ def test_parsed_daily_fetch_hours_and_status_schedule(monkeypatch):
 
     monkeypatch.setattr(settings, "app_access_token", "")
     monkeypatch.setattr(settings, "trust_cloudflare_access", False)
+    monkeypatch.setattr(settings, "scheduler_enabled", True)
     monkeypatch.setattr(settings, "daily_fetch_hours", "11,20")
     monkeypatch.setattr(settings, "daily_fetch_hour", 11)
     monkeypatch.setattr(settings, "daily_fetch_minute", 0)
@@ -55,7 +56,35 @@ def test_parsed_daily_fetch_hours_and_status_schedule(monkeypatch):
     with TestClient(app) as tc:
         res = tc.get("/api/status")
     assert res.status_code == 200
-    assert res.json()["schedule"] == "每日 11:00、20:00 (Asia/Shanghai)"
+    data = res.json()
+    assert data["scheduler_enabled"] is True
+    assert data["schedule"] == "每日 11:00、20:00 (Asia/Shanghai)"
+
+
+def test_scheduler_disabled_skips_lifespan_and_reports_paused(monkeypatch):
+    import app.main as main_module
+
+    monkeypatch.setattr(settings, "app_access_token", "")
+    monkeypatch.setattr(settings, "trust_cloudflare_access", False)
+    monkeypatch.setattr(settings, "scheduler_enabled", False)
+
+    called = False
+
+    def _fail_scheduler(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("AsyncIOScheduler should not be instantiated when scheduler_enabled=False")
+
+    monkeypatch.setattr(main_module, "AsyncIOScheduler", _fail_scheduler)
+
+    init_db()
+    with TestClient(app) as tc:
+        res = tc.get("/api/status")
+    assert called is False
+    assert res.status_code == 200
+    data = res.json()
+    assert data["scheduler_enabled"] is False
+    assert data["schedule"] == "已暂停"
 
 
 def test_disk_lru_cache_put_get_eviction_and_security(tmp_path: Path):

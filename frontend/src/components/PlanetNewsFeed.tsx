@@ -31,7 +31,24 @@ interface PlanetNewsFeedProps {
 }
 
 const DETAIL_CACHE_MAX = 100;
+const COOKIE_ALERT_DISMISS_STORAGE_KEY = "news_planets_dismissed_cookie_alerts_sig";
 const detailCache = new Map<number, NewsDetail>();
+
+function readDismissedCookieAlertSig(): string {
+  try {
+    return window.localStorage.getItem(COOKIE_ALERT_DISMISS_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeDismissedCookieAlertSig(sig: string): void {
+  try {
+    window.localStorage.setItem(COOKIE_ALERT_DISMISS_STORAGE_KEY, sig);
+  } catch {
+    // Ignore storage failures in private browsing or restricted environments
+  }
+}
 
 function getCachedDetail(id: number): NewsDetail | undefined {
   const entry = detailCache.get(id);
@@ -71,6 +88,9 @@ export function PlanetNewsFeed({
   const [detailError, setDetailError] = useState("");
   const [selectedSource, setSelectedSource] = useState<string | null>(null);
   const [localReadIds, setLocalReadIds] = useState<Set<number>>(() => new Set());
+  const [dismissedCookieAlertSig, setDismissedCookieAlertSig] = useState<string>(() =>
+    readDismissedCookieAlertSig()
+  );
   const detailReqIdRef = useRef(0);
 
   // Reset detail view and source filter whenever planet or date changes or panel closes
@@ -205,6 +225,33 @@ export function PlanetNewsFeed({
     }
     return [...unread, ...read];
   }, [items, selectedSource, localReadIds]);
+
+  const cookieAlertsSignature = useMemo(() => {
+    if (cookieAlerts.length === 0) return "";
+    return cookieAlerts
+      .map((alert) =>
+        [
+          alert.platform ?? "",
+          alert.reason ?? "",
+          alert.updated_at ?? "",
+          alert.source_name ?? "",
+          alert.message ?? "",
+        ].join(":")
+      )
+      .sort()
+      .join("|");
+  }, [cookieAlerts]);
+
+  const handleDismissCookieAlerts = () => {
+    setDismissedCookieAlertSig(cookieAlertsSignature);
+    writeDismissedCookieAlertSig(cookieAlertsSignature);
+  };
+
+  const showCookieAlerts =
+    activePlanet?.slug === "subscriptions" &&
+    !selectedItem &&
+    cookieAlerts.length > 0 &&
+    cookieAlertsSignature !== dismissedCookieAlertSig;
 
   const openDetail = async (item: NewsItem, regenerate = false) => {
     setLocalReadIds((prev) => {
@@ -376,10 +423,7 @@ export function PlanetNewsFeed({
         </div>
 
         {/* Body: either Detailed Markdown Reader OR News List */}
-        {activePlanet.slug === "subscriptions" &&
-          !selectedItem &&
-          cookieAlerts &&
-          cookieAlerts.length > 0 && (
+        {showCookieAlerts && (
             <div className="mx-4 sm:mx-5 mt-3 shrink-0 rounded-2xl border border-amber-400/25 bg-amber-500/12 px-4 py-3 text-amber-100 backdrop-blur-md">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
@@ -415,6 +459,15 @@ export function PlanetNewsFeed({
                     ))}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={handleDismissCookieAlerts}
+                  aria-label="关闭登录凭证提醒"
+                  title="关闭提醒"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-amber-200/80 hover:bg-amber-400/20 hover:text-amber-100 transition cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           )}
